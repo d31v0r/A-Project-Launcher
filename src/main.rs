@@ -179,8 +179,7 @@ async fn install_launcher_update(
 
     // On Windows the updater installer normally exits the app itself. This
     // restart path also covers platforms where a manual relaunch is required.
-    app.restart();
-    Ok(())
+    app.restart()
 }
 
 fn main() {
