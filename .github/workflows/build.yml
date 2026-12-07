@@ -2,21 +2,39 @@ name: Build A-Project Launcher (Windows)
 
 on:
   push:
+    branches:
+      - main
+
   pull_request:
+    branches:
+      - main
+
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build Windows x64
     runs-on: windows-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Run Rust tests
         run: cargo test --all-targets
+
       - name: Build executable
         run: cargo build --release
+
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
           name: a-project-launcher-windows-x64
           path: target/release/a-project-launcher.exe
+          if-no-files-found: error
