@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use mc_launcher_core::install::client::install_version_files;
 use mc_launcher_core::prelude::*;
 use reqwest::blocking::Client;
@@ -24,6 +25,12 @@ const APP_NAME: &str = "A-Project Launcher";
 const DEFAULT_MINECRAFT_VERSION: &str = "1.20.1";
 const DEFAULT_FORGE_VERSION: &str = "47.4.29";
 const DEFAULT_CATALOG_URL: &str = "";
+// Public Ed25519 key used to verify the exact bytes of the catalog and build manifests.
+// This key is public and is embedded from the GitHub Actions repository variable.
+const DISTRIBUTION_PUBLIC_KEY_HEX: &str = match option_env!("APROJECT_DISTRIBUTION_PUBLIC_KEY") {
+    Some(value) => value,
+    None => "",
+};
 const DEFAULT_UPDATER_ENDPOINT: &str = match option_env!("TAURI_UPDATER_ENDPOINT") {
     Some(value) => value,
     None => "",
@@ -128,36 +135,22 @@ struct BuildEntry {
     recommended: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// Cache the original signed JSON bytes and detached signature, not just the parsed
+// structure. Offline fallback verifies the signature again before parsing or use.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct CatalogCache {
     source_url: String,
-    catalog: BuildCatalog,
+    raw_json: String,
+    signature_hex: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct ManifestCache {
     source_url: String,
-    manifest: BuildManifest,
-}
-
-impl Default for ManifestCache {
-    fn default() -> Self {
-        Self {
-            source_url: String::new(),
-            manifest: BuildManifest::default(),
-        }
-    }
-}
-
-impl Default for CatalogCache {
-    fn default() -> Self {
-        Self {
-            source_url: String::new(),
-            catalog: BuildCatalog::default(),
-        }
-    }
+    raw_json: String,
+    signature_hex: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -605,16 +598,21 @@ fn load_catalog(
     validate_https_url(&config.catalog_url, "Каталог сборок")?;
     let cache_path = paths.cache.join("catalog-cache.json");
     let client = http_client()?;
-    let remote_result = fetch_json::<BuildCatalog>(&client, &config.catalog_url)
-        .and_then(|catalog| {
-            validate_remote_catalog(&catalog)?;
-            let cache = CatalogCache {
-                source_url: config.catalog_url.clone(),
-                catalog: catalog.clone(),
-            };
-            write_json_atomic(&cache_path, &cache)?;
-            Ok(catalog)
-        });
+    let remote_result = fetch_signed_json::<BuildCatalog>(
+        &client,
+        &config.catalog_url,
+        "каталог сборок",
+    )
+    .and_then(|(catalog, raw_json, signature_hex)| {
+        validate_remote_catalog(&catalog)?;
+        let cache = CatalogCache {
+            source_url: config.catalog_url.clone(),
+            raw_json,
+            signature_hex,
+        };
+        write_json_atomic(&cache_path, &cache)?;
+        Ok(catalog)
+    });
 
     match remote_result {
         Ok(catalog) => Ok((catalog, "GitHub / HTTPS".to_string())),
@@ -625,8 +623,13 @@ fn load_catalog(
             if allow_cache_fallback && cache_path.is_file() {
                 if let Ok(cache) = read_json::<CatalogCache>(&cache_path) {
                     if cache.source_url == config.catalog_url {
-                        validate_remote_catalog(&cache.catalog)?;
-                        return Ok((cache.catalog, "Локальный кэш (нет соединения)".to_string()));
+                        let cached_catalog = parse_verified_json::<BuildCatalog>(
+                            &cache.raw_json,
+                            &cache.signature_hex,
+                            "локальный кэш каталога",
+                        )?;
+                        validate_remote_catalog(&cached_catalog)?;
+                        return Ok((cached_catalog, "Локальный кэш · подпись проверена".to_string()));
                     }
                 }
             }
@@ -644,8 +647,9 @@ fn load_build_manifest(paths: &AppPaths, config: &LauncherConfig, entry: &BuildE
         let mut files = Vec::new();
         if !config.mod_manifest_url.trim().is_empty() {
             validate_https_url(&config.mod_manifest_url, "Манифест модов")?;
-            let legacy: LegacyModManifest = fetch_json(&http_client()?, &config.mod_manifest_url)
-                .context("Не удалось загрузить старый манифест модов")?;
+            let (legacy, _raw_json, _signature_hex): (LegacyModManifest, String, String) =
+                fetch_signed_json(&http_client()?, &config.mod_manifest_url, "старый манифест модов")
+                    .context("Не удалось загрузить или проверить подпись старого манифеста модов")?;
             for old in legacy.files {
                 validate_mod_filename(&old.file)?;
                 files.push(ManagedFile {
@@ -676,12 +680,18 @@ fn load_build_manifest(paths: &AppPaths, config: &LauncherConfig, entry: &BuildE
         .join("manifests")
         .join(format!("{}.json", entry.id));
     let client = http_client()?;
-    let remote_result = fetch_json::<BuildManifest>(&client, &entry.manifest_url).and_then(|manifest| {
+    let remote_result = fetch_signed_json::<BuildManifest>(
+        &client,
+        &entry.manifest_url,
+        &format!("манифест сборки {}", entry.id),
+    )
+    .and_then(|(manifest, raw_json, signature_hex)| {
         let manifest = normalize_build_manifest(entry, config, manifest);
         validate_build_manifest(entry, &manifest)?;
         let cache = ManifestCache {
             source_url: entry.manifest_url.clone(),
-            manifest: manifest.clone(),
+            raw_json,
+            signature_hex,
         };
         write_json_atomic(&cache_path, &cache)?;
         Ok(manifest)
@@ -692,7 +702,12 @@ fn load_build_manifest(paths: &AppPaths, config: &LauncherConfig, entry: &BuildE
             if cache_path.is_file() {
                 if let Ok(cache) = read_json::<ManifestCache>(&cache_path) {
                     if cache.source_url == entry.manifest_url {
-                        let manifest = normalize_build_manifest(entry, config, cache.manifest);
+                        let cached_manifest = parse_verified_json::<BuildManifest>(
+                            &cache.raw_json,
+                            &cache.signature_hex,
+                            &format!("локальный кэш манифеста {}", entry.id),
+                        )?;
+                        let manifest = normalize_build_manifest(entry, config, cached_manifest);
                         validate_build_manifest(entry, &manifest)?;
                         return Ok(manifest);
                     }
@@ -1404,37 +1419,113 @@ fn cache_busted_metadata_url(raw_url: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn fetch_json<T: DeserializeOwned>(client: &Client, url: &str) -> Result<T> {
-    validate_https_url(url, "URL")?;
+fn detached_signature_url(raw_url: &str) -> Result<Url> {
+    let mut url = Url::parse(raw_url).context("Некорректный URL подписываемого JSON")?;
+    let signature_path = format!("{}.sig", url.path());
+    url.set_path(&signature_path);
+    Ok(url)
+}
 
-    // GitHub raw content may be served through intermediary caches. Every explicit
-    // catalog/manifest refresh gets a unique cache key and no-cache request headers,
-    // so a successful refresh cannot silently rewrite the local cache with stale JSON.
-    let refresh_url = cache_busted_metadata_url(url)?;
+fn decode_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N]> {
+    let value = value.trim();
+    if value.len() != N * 2 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("{label}: ожидалось ровно {} шестнадцатеричных символов.", N * 2);
+    }
 
-    let response = client
-        .get(refresh_url)
-        .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store, max-age=0")
-        .header(reqwest::header::PRAGMA, "no-cache")
-        .send()
-        .context("Не удалось получить каталог или манифест")?
-        .error_for_status()
-        .context("Сервер вернул HTTP-ошибку для каталога или манифеста")?;
-    if response.url().scheme() != "https" {
-        bail!("URL каталога или манифеста перенаправил на небезопасный HTTP-адрес. Разрешён только HTTPS.");
+    let mut decoded = [0_u8; N];
+    for (index, slot) in decoded.iter_mut().enumerate() {
+        let offset = index * 2;
+        *slot = u8::from_str_radix(&value[offset..offset + 2], 16)
+            .with_context(|| format!("{label}: некорректная hex-последовательность"))?;
     }
-    if response.content_length().is_some_and(|size| size > MAX_METADATA_BYTES as u64) {
-        bail!("Каталог или манифест превышает допустимый лимит {} МБ.", MAX_METADATA_BYTES / (1024 * 1024));
+    Ok(decoded)
+}
+
+fn verify_ed25519_payload(
+    public_key_hex: &str,
+    payload: &[u8],
+    signature_hex: &str,
+    label: &str,
+) -> Result<()> {
+    if public_key_hex.trim().is_empty() {
+        bail!(
+            "В этой сборке не встроен публичный ключ Distribution. Добавьте GitHub repository variable APROJECT_DISTRIBUTION_PUBLIC_KEY и пересоберите лаунчер."
+        );
     }
-    let mut bytes = Vec::new();
-    response
-        .take(MAX_METADATA_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .context("Не удалось прочитать каталог или манифест")?;
-    if bytes.len() > MAX_METADATA_BYTES {
-        bail!("Каталог или манифест превышает допустимый лимит {} МБ.", MAX_METADATA_BYTES / (1024 * 1024));
-    }
-    serde_json::from_slice(&bytes).context("Сервер вернул некорректный JSON")
+
+    let public_key_bytes = decode_hex::<32>(public_key_hex, "Публичный Ed25519-ключ")?;
+    let public_key = VerifyingKey::from_bytes(&public_key_bytes)
+        .context("Встроенный публичный Ed25519-ключ некорректен")?;
+    let signature_bytes = decode_hex::<64>(signature_hex, &format!("Подпись {label}"))?;
+    let signature = Signature::from_bytes(&signature_bytes);
+
+    public_key.verify(payload, &signature).map_err(|_| {
+        anyhow!(
+            "Криптографическая подпись {label} недействительна. Файл JSON мог быть изменён, повреждён или подписан другим ключом. Синхронизация отменена."
+        )
+    })
+}
+
+fn parse_verified_json_with_key<T: DeserializeOwned>(
+    raw_json: &str,
+    signature_hex: &str,
+    public_key_hex: &str,
+    label: &str,
+) -> Result<T> {
+    verify_ed25519_payload(public_key_hex, raw_json.as_bytes(), signature_hex, label)?;
+    serde_json::from_str(raw_json)
+        .with_context(|| format!("Подписанный файл {label} содержит некорректный JSON"))
+}
+
+fn parse_verified_json<T: DeserializeOwned>(
+    raw_json: &str,
+    signature_hex: &str,
+    label: &str,
+) -> Result<T> {
+    parse_verified_json_with_key(
+        raw_json,
+        signature_hex,
+        DISTRIBUTION_PUBLIC_KEY_HEX,
+        label,
+    )
+}
+
+fn fetch_signed_json<T: DeserializeOwned>(
+    client: &Client,
+    url: &str,
+    label: &str,
+) -> Result<(T, String, String)> {
+    validate_https_url(url, label)?;
+
+    // Signatures are detached sidecars: catalog/index.json.sig,
+    // manifests/main.json.sig, etc. Both requests are cache-busted independently.
+    let json_url = cache_busted_metadata_url(url)?;
+    let json_bytes = download_bytes_limited(
+        client,
+        json_url.as_str(),
+        MAX_METADATA_BYTES,
+        label,
+    )?;
+    let raw_json = String::from_utf8(json_bytes)
+        .with_context(|| format!("Подписанный файл {label} не является UTF-8 текстом"))?;
+
+    let signature_base_url = detached_signature_url(url)?;
+    let signature_url = cache_busted_metadata_url(signature_base_url.as_str())?;
+    let signature_bytes = download_bytes_limited(
+        client,
+        signature_url.as_str(),
+        4 * 1024,
+        &format!("подпись {label}"),
+    )?;
+    let signature_hex = String::from_utf8(signature_bytes)
+        .with_context(|| format!("Подпись {label} не является UTF-8 текстом"))?
+        .trim()
+        .to_string();
+
+    // Verify the exact downloaded bytes before parsing the JSON and before using any URL
+    // from the manifest to download mods/configuration files.
+    let parsed = parse_verified_json::<T>(&raw_json, &signature_hex, label)?;
+    Ok((parsed, raw_json, signature_hex))
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -1494,11 +1585,13 @@ fn tail_lines(input: &str, max_lines: usize, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cache_busted_metadata_url, ensure_launcher_profiles, forge_maven_version,
-        normalize_build_manifest, validate_build_id, validate_build_manifest,
-        validate_managed_path, validate_remote_catalog,
+        cache_busted_metadata_url, decode_hex, detached_signature_url,
+        ensure_launcher_profiles, forge_maven_version, normalize_build_manifest,
+        parse_verified_json_with_key, verify_ed25519_payload, validate_build_id,
+        validate_build_manifest, validate_managed_path, validate_remote_catalog,
         BuildCatalog, BuildEntry, BuildManifest, LauncherConfig,
     };
+    use ed25519_dalek::{Signer, SigningKey};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1513,6 +1606,60 @@ mod tests {
         assert!(url.query_pairs().any(|(key, value)| {
             key == "_a_project_refresh" && !value.is_empty()
         }));
+    }
+
+
+    #[test]
+    fn signature_url_uses_json_sig_sidecar_and_preserves_query() {
+        let url = detached_signature_url(
+            "https://raw.githubusercontent.com/user/repo/main/manifests/main.json?raw=1",
+        )
+        .unwrap();
+        assert_eq!(url.path(), "/user/repo/main/manifests/main.json.sig");
+        assert_eq!(url.query_pairs().find(|(key, _)| key == "raw").unwrap().1, "1");
+    }
+
+    #[test]
+    fn signed_json_verifies_exact_bytes_and_rejects_tampering() {
+        let signing_key = SigningKey::from_bytes(&[7_u8; 32]);
+        let public_key_hex = super::encode_hex(&signing_key.verifying_key().to_bytes());
+        let raw_json = r#"{"schema_version":1,"builds":[]}"#;
+        let signature = signing_key.sign(raw_json.as_bytes());
+        let signature_hex = super::encode_hex(&signature.to_bytes());
+
+        verify_ed25519_payload(
+            &public_key_hex,
+            raw_json.as_bytes(),
+            &signature_hex,
+            "test catalog",
+        )
+        .unwrap();
+
+        let parsed: serde_json::Value = parse_verified_json_with_key(
+            raw_json,
+            &signature_hex,
+            &public_key_hex,
+            "test catalog",
+        )
+        .unwrap();
+        assert_eq!(parsed["schema_version"], 1);
+
+        let tampered = raw_json.replace("builds", "files");
+        assert!(verify_ed25519_payload(
+            &public_key_hex,
+            tampered.as_bytes(),
+            &signature_hex,
+            "tampered catalog",
+        )
+        .is_err());
+    }
+
+
+    #[test]
+    fn hex_decoder_requires_exact_length() {
+        assert!(decode_hex::<32>(&"ab".repeat(32), "test key").is_ok());
+        assert!(decode_hex::<32>(&"ab".repeat(31), "test key").is_err());
+        assert!(decode_hex::<32>(&format!("{}zz", "ab".repeat(31)), "test key").is_err());
     }
 
     #[test]

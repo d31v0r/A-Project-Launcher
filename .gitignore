@@ -4,3 +4,7 @@
 .env
 *.key
 *.key.pub
+*.private
+*.seed
+distribution-private.key
+distribution-public.key

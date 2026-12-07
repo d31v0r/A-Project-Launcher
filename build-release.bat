@@ -27,6 +27,12 @@ if "%TAURI_UPDATER_ENDPOINT%"=="" (
   pause
   exit /b 1
 )
+if "%APROJECT_DISTRIBUTION_PUBLIC_KEY%"=="" (
+  echo APROJECT_DISTRIBUTION_PUBLIC_KEY is not set.
+  echo Set it to the full 64-character hex public key for signed Distribution metadata. See README.md.
+  pause
+  exit /b 1
+)
 cargo tauri build --bundles nsis
 if errorlevel 1 (
   echo.

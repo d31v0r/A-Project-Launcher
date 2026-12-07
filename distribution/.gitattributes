@@ -1,0 +1,4 @@
+# Signatures are calculated over exact file bytes. Keep JSON and .sig sidecars LF-only
+# so Windows Git checkout/commit does not change the bytes after signing.
+*.json text eol=lf
+*.sig text eol=lf

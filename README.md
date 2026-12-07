@@ -1,4 +1,4 @@
-# A-Project Launcher 0.4.3
+# A-Project Launcher 0.5.0
 
 Windows x64 Minecraft launcher built with Rust + Tauri 2. UI is intentionally minimal. Authentication is offline username-only; the server must allow offline-mode connections.
 
@@ -161,7 +161,91 @@ instances/<build-id>/
 
 Java runtimes are shared by Java major version (`runtime-java17`, etc.).
 
-## Launcher self-updater setup (0.4.4)
+## Distribution metadata signatures (0.5.0)
+
+Starting with 0.5.0, remote catalogs and build manifests are **required** to have detached Ed25519 signatures. The launcher checks the signature over the exact downloaded JSON bytes before parsing the JSON and before using any manifest URL to download mods/configuration files. A modified JSON file, missing signature, wrong public key, or malformed signature stops synchronization.
+
+The sidecar file names are derived from the JSON URL:
+
+```text
+catalog/index.json          -> catalog/index.json.sig
+manifests/main.json         -> manifests/main.json.sig
+manifests/technical.json    -> manifests/technical.json.sig
+```
+
+The `.sig` file contains exactly 128 hexadecimal characters (64-byte Ed25519 signature) and an optional final newline. Do not reformat or re-save the JSON after signing: even harmless whitespace changes require a new signature.
+
+### Generate a separate Distribution key pair
+
+This is a **different key pair** from the Tauri updater signing key:
+
+- `TAURI_UPDATER_PUBLIC_KEY` verifies signed launcher installers and updater metadata.
+- `APROJECT_DISTRIBUTION_PUBLIC_KEY` verifies the game's catalog and manifests.
+
+Generate the Distribution key once, locally, from the launcher source repository:
+
+```powershell
+.\tools\new-distribution-key.ps1
+```
+
+The helper creates:
+
+```text
+%USERPROFILE%\.aproject\distribution-ed25519.private
+%USERPROFILE%\.aproject\distribution-ed25519.public
+```
+
+It prints the public key in hex. Add that 64-character value to the **launcher repository** (`d31v0r/A-Project-Launcher`) under **Settings → Secrets and variables → Actions → Variables**:
+
+- Name: `APROJECT_DISTRIBUTION_PUBLIC_KEY`
+- Value: the 64-character public key in hex
+
+Do not put the private key in GitHub, any repository, a release asset, or chat. Keep it outside repositories and make a protected backup. Do not regenerate it after signing metadata; replacing the key requires a new launcher build containing the replacement public key and re-signing all Distribution JSON.
+
+### Sign the current Distribution repository
+
+Clone or update the game distribution repository locally so the files are current. First copy `distribution/.gitattributes` from this launcher source project into the root of the Distribution repository and commit it. It forces LF endings for JSON and `.sig` files; this is important because signatures are calculated over exact bytes and Windows Git line-ending conversion would otherwise invalidate them.
+
+```powershell
+git clone https://github.com/d31v0r/A-Project-Distribution.git
+cd A-Project-Distribution
+git pull origin main
+# Copy distribution/.gitattributes from the launcher project into this repository root,
+# then commit and push that file once before signing metadata.
+```
+
+From the launcher source repository, run the signing helper and point it at the local Distribution clone:
+
+```powershell
+.\tools\sign-distribution.ps1 -DistributionPath "C:\path\to\A-Project-Distribution"
+```
+
+The script signs `catalog/index.json` and every `manifests/*.json`, creating a `.sig` file next to each JSON. Then commit and push the JSON files and their matching `.sig` files together in the Distribution repository. The private key remains in `%USERPROFILE%\.aproject\`.
+
+You can verify a signature locally with the helper executable:
+
+```powershell
+cargo build --release --bin aproject-distribution-sign
+.\target\release\aproject-distribution-sign.exe verify "$HOME\.aproject\distribution-ed25519.public" "C:\path\to\A-Project-Distribution\catalog\index.json"
+```
+
+Repeat the verification command for every manifest JSON. The verifier derives the adjacent `.sig` path automatically.
+
+### Update the signed Distribution later
+
+Whenever you change any catalog or manifest JSON:
+
+1. Pull the latest Distribution repository.
+2. Edit the JSON.
+3. Run `tools/sign-distribution.ps1` again against the Distribution clone.
+4. Commit both the changed `.json` and its new `.json.sig` sidecar.
+5. Push both files together.
+
+If you commit JSON without its matching signature, 0.5.0 launchers will reject that catalog/manifest and will not sync mods. During offline fallback, a previously cached signed document is accepted only after its signature is verified again.
+
+The signing utility is a separate Rust binary (`aproject-distribution-sign`) and is not included in the Tauri launcher installer. It provides `keygen`, `sign` and `verify` commands; the private key is read from the path supplied to the command and is never compiled into the launcher.
+
+## Launcher self-updater setup
 
 The updater is wired into the UI and Rust backend. It uses Tauri's signed updater bundles. The public key is embedded at compile time from `TAURI_UPDATER_PUBLIC_KEY`; the release endpoint is embedded from `TAURI_UPDATER_ENDPOINT`. The GitHub release workflow sets the endpoint automatically to:
 
@@ -205,7 +289,7 @@ Never put either private value in `Cargo.toml`, `tauri.conf.json`, source code, 
 
 ### 5. Publish the first updater-enabled release
 
-The existing 0.4.3 build does not contain the updater's public key, so it cannot update itself to the first signed version. The first updater-enabled version is a **bootstrap update**: build and publish `v0.4.4`, then manually download and install its signed NSIS setup from GitHub Releases once. After 0.4.4 is installed, later signed releases can be installed from inside the launcher.
+An installation that predates the Tauri updater public key cannot update itself to the first signed build. If the signed `v0.4.5` setup has not been installed yet, install the first successful signed NSIS release manually from GitHub Releases. Once a signed updater-enabled build is installed, subsequent signed releases can be installed in-app.
 
 The `.github/workflows/release.yml` workflow runs on tags matching `v*`. It validates the public key and private signing secret, runs `cargo test --all-targets`, builds the signed NSIS bundle, uploads the installer and signature, and asks `tauri-apps/tauri-action` to publish `latest.json`. `TAURI_UPDATER_ENDPOINT` is set automatically from `github.repository`; there is no need to type a placeholder URL into the app.
 
@@ -217,25 +301,26 @@ For each future release:
 4. Create and push a matching tag, for example:
 
 ```powershell
-git tag v0.4.5
-git push origin v0.4.5
+git tag v0.5.1
+git push origin v0.5.1
 ```
 
 5. Wait for the **Publish signed A-Project Launcher** workflow to complete. Confirm the GitHub Release contains the NSIS installer, its `.sig`, and `latest.json`.
-6. Launch A-Project Launcher 0.4.4 and use **Settings → Проверить обновления**. The app should offer the newer release.
+6. Launch the currently installed signed version and use **Settings → Проверить обновления**. The app should offer the newer release.
 
 Do not distribute a loose EXE produced by `cargo build --release` as the auto-update bootstrap. Install the NSIS setup generated by the signed release workflow.
 
-## Compatibility and limitations in 0.4.4
+## Compatibility and limitations in 0.5.0
 
 - Windows x64 only.
 - Offline username authentication only.
 - Forge is currently the only supported loader.
 - The default legacy profile remains Minecraft 1.20.1 / Forge 47.4.29.
 - Remote catalog and manifest URLs must be public HTTPS endpoints; this version does not implement GitHub token/private repository access.
-- Catalogs and manifests are fetched over HTTPS and cached; HTTPS-to-HTTP redirects are rejected; downloaded files are SHA-256 checked against the manifest. The manifests themselves are not yet cryptographically signed, so keep write access to the distribution repository restricted.
-- App self-update is integrated. It becomes active in signed release builds after the `TAURI_UPDATER_PUBLIC_KEY` repository variable and signing secrets are configured. The first 0.4.4 installation must be performed manually from the signed NSIS release; later versions can update in-app.
-- The Rust project cannot be compiler-tested in the generation environment because Rust/Cargo are unavailable there. Run `cargo build --release` on Windows and send the full compiler output if it fails.
+- Catalogs and manifests are fetched over HTTPS and must have valid Ed25519 detached signatures (`.sig` sidecars). The launcher verifies the signature over the exact JSON bytes before parsing the metadata, using the embedded `APROJECT_DISTRIBUTION_PUBLIC_KEY`. The signed raw JSON and signature are cached and re-verified during offline fallback. HTTPS-to-HTTP redirects are rejected; downloaded game files are SHA-256 checked against the manifest.
+- App self-update is integrated. It becomes active in signed release builds after the `TAURI_UPDATER_PUBLIC_KEY` repository variable and signing secrets are configured. Existing 0.4.x installations need a one-time manual installation of the first signed updater-enabled release; later versions can update in-app.
+- Remote Distribution metadata is fail-closed in 0.5.0: the catalog and every manifest must have a matching `.sig` file. Existing unsigned Distribution files must be signed before a 0.5.0 launcher can use them.
+- The Rust project could not be compiler-tested in the generation environment because Rust/Cargo are unavailable there. GitHub Actions must run `cargo test --all-targets` and a Windows build before the 0.5.0 release is treated as usable.
 
 
 ## Forge installation preflight in 0.4.1

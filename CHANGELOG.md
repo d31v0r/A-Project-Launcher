@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- Require detached Ed25519 signatures for remote build catalogs and manifests.
+- Verify exact JSON bytes before parsing metadata or downloading any managed files.
+- Cache signed raw metadata and re-verify signatures before offline fallback.
+- Add a separate Distribution key-generation/sign/verify utility; private signing keys stay outside the launcher and repositories.
+- Add GitHub Actions injection and validation for the Distribution public key.
+- Keep Tauri updater signing keys separate from Distribution metadata signing keys.
+
 ## 0.4.4
 
 - Embed the Tauri updater public key at compile time from the `TAURI_UPDATER_PUBLIC_KEY` GitHub Actions variable.

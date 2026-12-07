@@ -16,6 +16,7 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
       TAURI_UPDATER_ENDPOINT: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+      APROJECT_DISTRIBUTION_PUBLIC_KEY: ${{ vars.APROJECT_DISTRIBUTION_PUBLIC_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,7 +24,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Validate updater signing configuration
+      - name: Validate updater and Distribution keys
         shell: pwsh
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_UPDATER_PUBLIC_KEY)) {
@@ -34,6 +35,9 @@ jobs:
           }
           if ([string]::IsNullOrWhiteSpace($env:TAURI_UPDATER_ENDPOINT)) {
             throw "TAURI_UPDATER_ENDPOINT could not be constructed."
+          }
+          if ($env:APROJECT_DISTRIBUTION_PUBLIC_KEY -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "Repository variable APROJECT_DISTRIBUTION_PUBLIC_KEY must contain a 64-character Ed25519 public key in hex format."
           }
 
       - name: Run Rust tests

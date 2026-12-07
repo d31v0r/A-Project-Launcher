@@ -4,11 +4,9 @@ on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
-
   workflow_dispatch:
 
 permissions:
@@ -18,7 +16,8 @@ jobs:
   build:
     name: Build Windows x64
     runs-on: windows-latest
-
+    env:
+      APROJECT_DISTRIBUTION_PUBLIC_KEY: ${{ vars.APROJECT_DISTRIBUTION_PUBLIC_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
