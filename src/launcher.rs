@@ -52,7 +52,9 @@ impl Default for LauncherConfig {
             mod_manifest_url: String::new(),
             catalog_url: DEFAULT_CATALOG_URL.to_string(),
             selected_build_id: "main".to_string(),
-            updater_endpoint: DEFAULT_UPDATER_ENDPOINT.to_string(),
+            // Keep the persisted user setting empty by default. updater_endpoint()
+            // falls back to DEFAULT_UPDATER_ENDPOINT embedded into release builds.
+            updater_endpoint: String::new(),
         }
     }
 }
@@ -701,7 +703,6 @@ fn load_build_manifest(paths: &AppPaths, config: &LauncherConfig, entry: &BuildE
     }
 }
 
-
 fn normalize_build_manifest(
     entry: &BuildEntry,
     config: &LauncherConfig,
@@ -736,7 +737,6 @@ fn normalize_build_manifest(
     }
     manifest
 }
-
 
 fn validate_remote_catalog(catalog: &BuildCatalog) -> Result<()> {
     validate_catalog(catalog)?;
@@ -838,7 +838,6 @@ fn validate_version_component(value: &str, label: &str) -> Result<()> {
     }
     Ok(())
 }
-
 
 fn is_placeholder_url(value: &str) -> bool {
     value.trim().is_empty() || value.contains("OWNER/") || value.contains("REPLACE_")
@@ -1368,7 +1367,6 @@ fn http_client() -> Result<Client> {
         .timeout(Duration::from_secs(600))
         .build()?)
 }
-
 
 fn download_bytes_limited(client: &Client, url: &str, max_bytes: usize, label: &str) -> Result<Vec<u8>> {
     let response = client
