@@ -1,0 +1,23 @@
+[package]
+name = "a-project-launcher"
+version = "0.4.4"
+edition = "2021"
+rust-version = "1.94"
+description = "A-Project Minecraft launcher"
+authors = ["A-Project"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0"
+mc-launcher-core = "0.1.2"
+reqwest = { version = "0.13.3", features = ["blocking", "json", "rustls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+url = "2"
+walkdir = "2.5"
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }

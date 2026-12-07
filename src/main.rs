@@ -1,0 +1,203 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod launcher;
+
+use serde::Serialize;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_updater::UpdaterExt;
+use url::Url;
+
+// The public key is embedded at compile time from the GitHub Actions repository
+// variable TAURI_UPDATER_PUBLIC_KEY. It is not secret. The matching private key
+// must remain in GitHub Actions secrets and must never be shipped in the app.
+const TAURI_UPDATER_PUBLIC_KEY: &str = match option_env!("TAURI_UPDATER_PUBLIC_KEY") {
+    Some(value) => value,
+    None => "",
+};
+
+#[derive(Default)]
+struct LauncherState {
+    busy: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct PendingUpdateState {
+    pending: Mutex<Option<tauri_plugin_updater::Update>>,
+}
+
+#[derive(Debug, Serialize)]
+struct AppUpdateInfo {
+    version: String,
+    current_version: String,
+    notes: Option<String>,
+    date: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AppUpdateResponse {
+    configured: bool,
+    update: Option<AppUpdateInfo>,
+}
+
+#[tauri::command]
+fn load_settings() -> Result<launcher::SettingsData, String> {
+    launcher::get_settings().map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn save_settings(
+    catalog_url: String,
+    updater_endpoint: String,
+) -> Result<launcher::SettingsData, String> {
+    launcher::update_settings(&catalog_url, &updater_endpoint)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn load_build_catalog(force_refresh: bool) -> Result<launcher::BuildCatalogResponse, String> {
+    launcher::get_build_catalog(force_refresh).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn select_build(build_id: String) -> Result<launcher::BuildCatalogResponse, String> {
+    launcher::select_build(&build_id).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn get_launcher_status(state: State<'_, LauncherState>) -> bool {
+    state.busy.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn start_game(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    username: String,
+    build_id: String,
+) -> Result<(), String> {
+    let username = username.trim().to_string();
+    if !launcher::valid_username(&username) {
+        return Err("Ник должен содержать 3–16 символов: латинские буквы, цифры или _".into());
+    }
+
+    let busy = state.busy.clone();
+    if busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Лаунчер уже выполняет задачу или Minecraft уже запущен.".into());
+    }
+
+    let worker_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = launcher::run_launch_pipeline(
+            username,
+            build_id,
+            worker_app.clone(),
+            busy.clone(),
+        ) {
+            launcher::report_error(&worker_app, &format!("{error:#}"));
+            busy.store(false, Ordering::SeqCst);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_launcher_update(
+    app: AppHandle,
+    state: State<'_, PendingUpdateState>,
+) -> Result<AppUpdateResponse, String> {
+    let endpoint = launcher::updater_endpoint().map_err(|error| format!("{error:#}"))?;
+    if endpoint.trim().is_empty() {
+        *state.pending.lock().map_err(|_| "Не удалось получить состояние обновления".to_string())? = None;
+        return Ok(AppUpdateResponse { configured: false, update: None });
+    }
+    if TAURI_UPDATER_PUBLIC_KEY.trim().is_empty() {
+        return Err(
+            "Автообновление ещё не настроено: при сборке не был встроен публичный ключ Tauri. Настройте переменную репозитория TAURI_UPDATER_PUBLIC_KEY и выпустите подписанный релиз. См. README.md."
+                .to_string(),
+        );
+    }
+
+    let endpoint = Url::parse(&endpoint).map_err(|error| format!("Некорректный URL обновлений: {error}"))?;
+    let updater = app
+        .updater_builder()
+        .pubkey(TAURI_UPDATER_PUBLIC_KEY.trim())
+        .endpoints(vec![endpoint])
+        .map_err(|error| format!("Не удалось настроить updater: {error}"))?
+        .build()
+        .map_err(|error| format!("Не удалось создать updater: {error}"))?;
+
+    let update = updater
+        .check()
+        .await
+        .map_err(|error| format!("Не удалось проверить обновления: {error}"))?;
+
+    let info = update.as_ref().map(|update| AppUpdateInfo {
+        version: update.version.clone(),
+        current_version: update.current_version.clone(),
+        notes: update.body.clone(),
+        date: update.date.as_ref().map(|date| date.to_string()),
+    });
+    *state.pending.lock().map_err(|_| "Не удалось сохранить состояние обновления".to_string())? = update;
+    Ok(AppUpdateResponse { configured: true, update: info })
+}
+
+#[tauri::command]
+async fn install_launcher_update(
+    app: AppHandle,
+    state: State<'_, PendingUpdateState>,
+) -> Result<(), String> {
+    let update = state
+        .pending
+        .lock()
+        .map_err(|_| "Не удалось получить состояние обновления".to_string())?
+        .take()
+        .ok_or_else(|| "Сначала проверьте наличие обновлений.".to_string())?;
+
+    let progress_app = app.clone();
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                let _ = progress_app.emit(
+                    "launcher-update-progress",
+                    serde_json::json!({
+                        "chunk_length": chunk_length,
+                        "content_length": content_length
+                    }),
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|error| format!("Не удалось установить обновление: {error}"))?;
+
+    // On Windows the updater installer normally exits the app itself. This
+    // restart path also covers platforms where a manual relaunch is required.
+    app.restart();
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(LauncherState::default())
+        .manage(PendingUpdateState::default())
+        .invoke_handler(tauri::generate_handler![
+            load_settings,
+            save_settings,
+            load_build_catalog,
+            select_build,
+            get_launcher_status,
+            start_game,
+            check_launcher_update,
+            install_launcher_update
+        ])
+        .run(tauri::generate_context!())
+        .expect("Не удалось запустить A-Project Launcher");
+}

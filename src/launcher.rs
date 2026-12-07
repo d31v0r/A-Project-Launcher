@@ -1,0 +1,1668 @@
+use anyhow::{anyhow, bail, Context, Result};
+use mc_launcher_core::install::client::install_version_files;
+use mc_launcher_core::prelude::*;
+use reqwest::blocking::Client;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Cursor, Read};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use walkdir::WalkDir;
+use url::Url;
+use zip::ZipArchive;
+
+const APP_NAME: &str = "A-Project Launcher";
+const DEFAULT_MINECRAFT_VERSION: &str = "1.20.1";
+const DEFAULT_FORGE_VERSION: &str = "47.4.29";
+const DEFAULT_CATALOG_URL: &str = "";
+const DEFAULT_UPDATER_ENDPOINT: &str = match option_env!("TAURI_UPDATER_ENDPOINT") {
+    Some(value) => value,
+    None => "",
+};
+const MAX_CATALOG_BUILDS: usize = 100;
+const MAX_MANIFEST_FILES: usize = 2_000;
+const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
+const ADOPTIUM_JRE_URL_TEMPLATE: &str = "https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct LauncherConfig {
+    // Legacy values are kept to support users upgrading from 0.3.x.
+    forge_version: String,
+    mod_manifest_url: String,
+    catalog_url: String,
+    selected_build_id: String,
+    updater_endpoint: String,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            forge_version: DEFAULT_FORGE_VERSION.to_string(),
+            mod_manifest_url: String::new(),
+            catalog_url: DEFAULT_CATALOG_URL.to_string(),
+            selected_build_id: "main".to_string(),
+            updater_endpoint: DEFAULT_UPDATER_ENDPOINT.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsData {
+    pub catalog_url: String,
+    pub selected_build_id: String,
+    pub updater_endpoint: String,
+    pub data_directory: String,
+    pub launcher_version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildCatalogResponse {
+    pub builds: Vec<BuildSummary>,
+    pub selected_build_id: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub minecraft_version: String,
+    pub forge_version: String,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ProgressPayload {
+    stage: String,
+    message: String,
+    percent: u8,
+    status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct BuildCatalog {
+    schema_version: u32,
+    builds: Vec<BuildEntry>,
+}
+
+impl Default for BuildCatalog {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            builds: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BuildEntry {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default, alias = "manifest")]
+    manifest_url: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    minecraft_version: String,
+    #[serde(default)]
+    forge_version: String,
+    #[serde(default)]
+    recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct CatalogCache {
+    source_url: String,
+    catalog: BuildCatalog,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct ManifestCache {
+    source_url: String,
+    manifest: BuildManifest,
+}
+
+impl Default for ManifestCache {
+    fn default() -> Self {
+        Self {
+            source_url: String::new(),
+            manifest: BuildManifest::default(),
+        }
+    }
+}
+
+impl Default for CatalogCache {
+    fn default() -> Self {
+        Self {
+            source_url: String::new(),
+            catalog: BuildCatalog::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct BuildManifest {
+    schema_version: u32,
+    id: String,
+    name: String,
+    version: String,
+    minecraft_version: String,
+    loader: LoaderManifest,
+    java_major: u8,
+    files: Vec<ManagedFile>,
+}
+
+impl Default for BuildManifest {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            id: String::new(),
+            name: String::new(),
+            version: String::new(),
+            minecraft_version: String::new(),
+            loader: LoaderManifest::default(),
+            java_major: 0,
+            files: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct LoaderManifest {
+    #[serde(rename = "type")]
+    kind: String,
+    version: String,
+}
+
+impl Default for LoaderManifest {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            version: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ManagedFile {
+    #[serde(alias = "file")]
+    path: String,
+    url: String,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ManagedFileEntry {
+    path: String,
+    sha256: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ManagedFilesState {
+    #[serde(default)]
+    files: Vec<ManagedFileEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyModManifest {
+    #[serde(default)]
+    files: Vec<LegacyModFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyModFile {
+    file: String,
+    url: String,
+    sha256: String,
+}
+
+struct AppPaths {
+    root: PathBuf,
+    config: PathBuf,
+    java_root: PathBuf,
+    cache: PathBuf,
+    instances: PathBuf,
+}
+
+struct InstancePaths {
+    base: PathBuf,
+    minecraft: PathBuf,
+    game: PathBuf,
+    managed_files: PathBuf,
+}
+
+pub fn get_settings() -> Result<SettingsData> {
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
+    let config = load_or_create_config(&paths.config)?;
+    Ok(settings_data(&config, &paths))
+}
+
+pub fn update_settings(catalog_url: &str, updater_endpoint: &str) -> Result<SettingsData> {
+    let catalog_url = catalog_url.trim();
+    let updater_endpoint = updater_endpoint.trim();
+    validate_optional_https(catalog_url, "Ссылка на каталог сборок")?;
+    validate_optional_https(updater_endpoint, "Ссылка обновлений лаунчера")?;
+
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
+    let mut config = load_or_create_config(&paths.config)?;
+    config.catalog_url = catalog_url.to_string();
+    config.updater_endpoint = updater_endpoint.to_string();
+    write_json_atomic(&paths.config, &config)?;
+    Ok(settings_data(&config, &paths))
+}
+
+pub fn updater_endpoint() -> Result<String> {
+    let paths = app_paths()?;
+    let config = load_or_create_config(&paths.config)?;
+    let endpoint = if config.updater_endpoint.trim().is_empty() {
+        DEFAULT_UPDATER_ENDPOINT
+    } else {
+        config.updater_endpoint.as_str()
+    };
+    if is_placeholder_url(endpoint) {
+        return Ok(String::new());
+    }
+    Ok(endpoint.to_string())
+}
+
+fn settings_data(config: &LauncherConfig, paths: &AppPaths) -> SettingsData {
+    SettingsData {
+        catalog_url: if is_placeholder_url(&config.catalog_url) {
+            String::new()
+        } else {
+            config.catalog_url.clone()
+        },
+        selected_build_id: config.selected_build_id.clone(),
+        updater_endpoint: {
+            let endpoint = if config.updater_endpoint.trim().is_empty() {
+                DEFAULT_UPDATER_ENDPOINT
+            } else {
+                config.updater_endpoint.as_str()
+            };
+            if is_placeholder_url(endpoint) { String::new() } else { endpoint.to_string() }
+        },
+        data_directory: paths.root.display().to_string(),
+        launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+pub fn valid_username(username: &str) -> bool {
+    (3..=16).contains(&username.len())
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+pub fn get_build_catalog(force_refresh: bool) -> Result<BuildCatalogResponse> {
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root)?;
+    let mut config = load_or_create_config(&paths.config)?;
+    let (catalog, source) = load_catalog(&paths, &config, !force_refresh)?;
+    validate_catalog(&catalog)?;
+
+    let selected_exists = catalog
+        .builds
+        .iter()
+        .any(|build| build.id == config.selected_build_id);
+    if !selected_exists {
+        config.selected_build_id = catalog
+            .builds
+            .iter()
+            .find(|build| build.recommended)
+            .or_else(|| catalog.builds.first())
+            .map(|build| build.id.clone())
+            .unwrap_or_else(|| "main".to_string());
+        write_json_atomic(&paths.config, &config)?;
+    }
+
+    let builds = catalog
+        .builds
+        .iter()
+        .map(|entry| summarize_build(entry, &config))
+        .collect();
+    Ok(BuildCatalogResponse {
+        builds,
+        selected_build_id: config.selected_build_id,
+        source,
+    })
+}
+
+pub fn select_build(build_id: &str) -> Result<BuildCatalogResponse> {
+    let build_id = build_id.trim();
+    validate_build_id(build_id)?;
+
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root)?;
+    let mut config = load_or_create_config(&paths.config)?;
+    let (catalog, source) = load_catalog(&paths, &config, true)?;
+    if !catalog.builds.iter().any(|entry| entry.id == build_id) {
+        bail!("Сборка {build_id} отсутствует в текущем каталоге.");
+    }
+    config.selected_build_id = build_id.to_string();
+    write_json_atomic(&paths.config, &config)?;
+
+    let builds = catalog
+        .builds
+        .iter()
+        .map(|entry| summarize_build(entry, &config))
+        .collect();
+    Ok(BuildCatalogResponse {
+        builds,
+        selected_build_id: config.selected_build_id,
+        source,
+    })
+}
+
+pub fn run_launch_pipeline(
+    username: String,
+    requested_build_id: String,
+    app: AppHandle,
+    busy: Arc<AtomicBool>,
+) -> Result<()> {
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
+    let mut config = load_or_create_config(&paths.config)?;
+    let (catalog, _) = load_catalog(&paths, &config, true)?;
+    let build_id = if requested_build_id.trim().is_empty() {
+        config.selected_build_id.clone()
+    } else {
+        requested_build_id.trim().to_string()
+    };
+    validate_build_id(&build_id)?;
+    let build_entry = catalog
+        .builds
+        .iter()
+        .find(|entry| entry.id == build_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("Сборка {build_id} отсутствует в каталоге."))?;
+
+    if config.selected_build_id != build_id {
+        config.selected_build_id = build_id.clone();
+        write_json_atomic(&paths.config, &config)?;
+    }
+
+    let manifest = load_build_manifest(&paths, &config, &build_entry)?;
+    validate_build_manifest(&build_entry, &manifest)?;
+    let instance = instance_paths(&paths, &build_id)?;
+    fs::create_dir_all(&instance.base)?;
+    migrate_legacy_main_instance(&paths, &instance, &build_id)?;
+    fs::create_dir_all(&instance.minecraft)?;
+    fs::create_dir_all(&instance.game)?;
+
+    emit_progress(
+        &app,
+        "java",
+        &format!("Проверяем Java {}…", manifest.java_major),
+        4,
+        "running",
+    );
+    let java_root = paths.java_root.join(format!("runtime-java{}", manifest.java_major));
+    let java_exe = ensure_java(&java_root, manifest.java_major, &app)?;
+    emit_progress(&app, "java", "Java готова", 14, "running");
+
+    let launcher = Launcher::new(instance.minecraft.clone());
+    let mut progress_count = 0u8;
+    let app_for_progress = app.clone();
+    let mut progress = move |_event: ProgressEvent| {
+        progress_count = progress_count.saturating_add(1);
+        let percent = (18 + progress_count.min(35)).min(55);
+        emit_progress(
+            &app_for_progress,
+            "install",
+            "Проверяем файлы Minecraft…",
+            percent,
+            "running",
+        );
+    };
+
+    emit_progress(
+        &app,
+        "install",
+        &format!("Устанавливаем Minecraft {}…", manifest.minecraft_version),
+        18,
+        "running",
+    );
+    launcher
+        .install_with_progress(
+            InstallRequest::vanilla(manifest.minecraft_version.clone()),
+            &mut progress,
+        )
+        .context("Не удалось установить базовые файлы Minecraft")?;
+
+    // Verify the exact vanilla profile in the same Minecraft directory that Forge will use.
+    let vanilla_json = instance
+        .minecraft
+        .join("versions")
+        .join(&manifest.minecraft_version)
+        .join(format!("{}.json", manifest.minecraft_version));
+    if !vanilla_json.is_file() {
+        bail!(
+            "Minecraft {} не установлен в целевую папку профиля. Ожидался файл {}. Forge не запускался.",
+            manifest.minecraft_version,
+            vanilla_json.display()
+        );
+    }
+    launcher
+        .load_version(&manifest.minecraft_version)
+        .with_context(|| format!(
+            "Не удалось прочитать установленный vanilla-профиль Minecraft {} из {}",
+            manifest.minecraft_version,
+            instance.minecraft.display()
+        ))?;
+
+    if manifest.loader.kind.to_ascii_lowercase() != "forge" {
+        bail!("Пока поддерживается только Forge. В манифесте указан {}.", manifest.loader.kind);
+    }
+
+    // Forge's client installer refuses to run without this profile file.
+    // Keep this compatibility fix in all isolated instances.
+    ensure_launcher_profiles(&instance.minecraft)?;
+
+    let forge_coordinate = forge_maven_version(&manifest.minecraft_version, &manifest.loader.version);
+    let installed_version_id = format!("{}-forge-{}", manifest.minecraft_version, manifest.loader.version);
+    let version = match launcher.load_version(&installed_version_id) {
+        Ok(existing) => existing,
+        Err(_) => {
+            emit_progress(&app, "forge", "Устанавливаем Forge…", 62, "running");
+            let installer = ensure_forge_installer(&instance.minecraft, &forge_coordinate, &app)?;
+            run_forge_installer(
+                &java_exe,
+                &installer,
+                &instance.minecraft,
+                &paths.root,
+                &forge_coordinate,
+            )?;
+            launcher.load_version(&installed_version_id).with_context(|| {
+                format!("Forge завершил установку, но профиль {installed_version_id} не найден или повреждён")
+            })?
+        }
+    };
+
+    emit_progress(&app, "forge", "Проверяем библиотеки Forge…", 72, "running");
+    install_version_files(&version, &instance.minecraft, &mut progress)
+        .context("Не удалось загрузить библиотеки и файлы Forge")?;
+
+    emit_progress(
+        &app,
+        "mods",
+        &format!("Проверяем сборку {} · {}…", manifest.name, manifest.version),
+        80,
+        "running",
+    );
+    sync_manifest_files(&manifest.files, &instance, &app)?;
+
+    emit_progress(&app, "launch", "Подготавливаем запуск игры…", 96, "running");
+    let launch = launcher
+        .build_launch_command_from_version(
+            &version,
+            LaunchOptions {
+                account: Account::offline(&username),
+                java_executable: Some(java_exe),
+                game_directory: Some(instance.game.clone()),
+                ..Default::default()
+            },
+        )
+        .context("Не удалось подготовить команду запуска Minecraft")?;
+
+    let child = Command::new(&launch.executable)
+        .args(&launch.args)
+        .current_dir(&launch.working_dir)
+        .spawn()
+        .context("Не удалось запустить Java/Minecraft")?;
+
+    emit_progress(
+        &app,
+        "launched",
+        &format!("{} запущена под ником {username}.", build_entry.name),
+        100,
+        "success",
+    );
+    monitor_game_process(child, app, busy);
+    Ok(())
+}
+
+fn summarize_build(entry: &BuildEntry, config: &LauncherConfig) -> BuildSummary {
+    BuildSummary {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        description: if entry.description.is_empty() {
+            "Серверная сборка Minecraft".to_string()
+        } else {
+            entry.description.clone()
+        },
+        version: if entry.version.is_empty() {
+            "".to_string()
+        } else {
+            entry.version.clone()
+        },
+        minecraft_version: if entry.minecraft_version.is_empty() {
+            DEFAULT_MINECRAFT_VERSION.to_string()
+        } else {
+            entry.minecraft_version.clone()
+        },
+        forge_version: if entry.forge_version.is_empty() {
+            if entry.id == "main" {
+                config.forge_version.clone()
+            } else {
+                String::new()
+            }
+        } else {
+            entry.forge_version.clone()
+        },
+        recommended: entry.recommended,
+    }
+}
+
+fn load_catalog(
+    paths: &AppPaths,
+    config: &LauncherConfig,
+    allow_cache_fallback: bool,
+) -> Result<(BuildCatalog, String)> {
+    if is_placeholder_url(&config.catalog_url) {
+        let default = BuildEntry {
+            id: "main".to_string(),
+            name: "Основная сборка".to_string(),
+            description: "Minecraft 1.20.1 · Forge".to_string(),
+            manifest_url: String::new(),
+            version: "local".to_string(),
+            minecraft_version: DEFAULT_MINECRAFT_VERSION.to_string(),
+            forge_version: config.forge_version.clone(),
+            recommended: true,
+        };
+        return Ok((
+            BuildCatalog {
+                schema_version: 1,
+                builds: vec![default],
+            },
+            "Локальная конфигурация".to_string(),
+        ));
+    }
+
+    validate_https_url(&config.catalog_url, "Каталог сборок")?;
+    let cache_path = paths.cache.join("catalog-cache.json");
+    let client = http_client()?;
+    let remote_result = fetch_json::<BuildCatalog>(&client, &config.catalog_url)
+        .and_then(|catalog| {
+            validate_remote_catalog(&catalog)?;
+            let cache = CatalogCache {
+                source_url: config.catalog_url.clone(),
+                catalog: catalog.clone(),
+            };
+            write_json_atomic(&cache_path, &cache)?;
+            Ok(catalog)
+        });
+
+    match remote_result {
+        Ok(catalog) => Ok((catalog, "GitHub / HTTPS".to_string())),
+        Err(remote_error) => {
+            // Startup and normal game launch may use the last valid catalog while
+            // offline. A user-triggered refresh must never report stale cache data
+            // as a successful refresh: surface the network/HTTP/JSON error instead.
+            if allow_cache_fallback && cache_path.is_file() {
+                if let Ok(cache) = read_json::<CatalogCache>(&cache_path) {
+                    if cache.source_url == config.catalog_url {
+                        validate_remote_catalog(&cache.catalog)?;
+                        return Ok((cache.catalog, "Локальный кэш (нет соединения)".to_string()));
+                    }
+                }
+            }
+            Err(remote_error).context(if allow_cache_fallback {
+                "Не удалось получить каталог сборок; локального кэша для этого URL нет"
+            } else {
+                "Не удалось обновить каталог с GitHub. Старая версия не подставлялась; проверьте соединение и URL"
+            })
+        }
+    }
+}
+
+fn load_build_manifest(paths: &AppPaths, config: &LauncherConfig, entry: &BuildEntry) -> Result<BuildManifest> {
+    if entry.manifest_url.trim().is_empty() {
+        let mut files = Vec::new();
+        if !config.mod_manifest_url.trim().is_empty() {
+            validate_https_url(&config.mod_manifest_url, "Манифест модов")?;
+            let legacy: LegacyModManifest = fetch_json(&http_client()?, &config.mod_manifest_url)
+                .context("Не удалось загрузить старый манифест модов")?;
+            for old in legacy.files {
+                validate_mod_filename(&old.file)?;
+                files.push(ManagedFile {
+                    path: format!("mods/{}", old.file),
+                    url: old.url,
+                    sha256: old.sha256,
+                });
+            }
+        }
+        return Ok(BuildManifest {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            version: entry.version.clone().if_empty("1.0.0"),
+            minecraft_version: entry.minecraft_version.clone().if_empty(DEFAULT_MINECRAFT_VERSION),
+            loader: LoaderManifest {
+                kind: "forge".to_string(),
+                version: entry.forge_version.clone().if_empty(&config.forge_version),
+            },
+            java_major: 17,
+            files,
+            ..Default::default()
+        });
+    }
+
+    validate_https_url(&entry.manifest_url, "Манифест сборки")?;
+    let cache_path = paths
+        .cache
+        .join("manifests")
+        .join(format!("{}.json", entry.id));
+    let client = http_client()?;
+    let remote_result = fetch_json::<BuildManifest>(&client, &entry.manifest_url).and_then(|manifest| {
+        let manifest = normalize_build_manifest(entry, config, manifest);
+        validate_build_manifest(entry, &manifest)?;
+        let cache = ManifestCache {
+            source_url: entry.manifest_url.clone(),
+            manifest: manifest.clone(),
+        };
+        write_json_atomic(&cache_path, &cache)?;
+        Ok(manifest)
+    });
+    match remote_result {
+        Ok(manifest) => Ok(manifest),
+        Err(remote_error) => {
+            if cache_path.is_file() {
+                if let Ok(cache) = read_json::<ManifestCache>(&cache_path) {
+                    if cache.source_url == entry.manifest_url {
+                        let manifest = normalize_build_manifest(entry, config, cache.manifest);
+                        validate_build_manifest(entry, &manifest)?;
+                        return Ok(manifest);
+                    }
+                }
+            }
+            Err(remote_error).context(format!("Не удалось загрузить манифест сборки {}", entry.id))
+        }
+    }
+}
+
+
+fn normalize_build_manifest(
+    entry: &BuildEntry,
+    config: &LauncherConfig,
+    mut manifest: BuildManifest,
+) -> BuildManifest {
+    if manifest.id.trim().is_empty() {
+        manifest.id = entry.id.clone();
+    }
+    if manifest.name.trim().is_empty() {
+        manifest.name = entry.name.clone();
+    }
+    if manifest.version.trim().is_empty() {
+        manifest.version = entry.version.clone().if_empty("1.0.0");
+    }
+    if manifest.minecraft_version.trim().is_empty() {
+        manifest.minecraft_version = entry
+            .minecraft_version
+            .clone()
+            .if_empty(DEFAULT_MINECRAFT_VERSION);
+    }
+    if manifest.loader.kind.trim().is_empty() {
+        manifest.loader.kind = "forge".to_string();
+    }
+    if manifest.loader.version.trim().is_empty() {
+        manifest.loader.version = entry
+            .forge_version
+            .clone()
+            .if_empty(&config.forge_version);
+    }
+    if manifest.java_major == 0 {
+        manifest.java_major = 17;
+    }
+    manifest
+}
+
+
+fn validate_remote_catalog(catalog: &BuildCatalog) -> Result<()> {
+    validate_catalog(catalog)?;
+    for entry in &catalog.builds {
+        if entry.manifest_url.trim().is_empty() {
+            bail!("У удалённой сборки {} не задан manifest_url. Для каждой сборки нужен отдельный манифест.", entry.id);
+        }
+        if entry.version.trim().is_empty() {
+            bail!("У удалённой сборки {} не указана версия сборки.", entry.id);
+        }
+        validate_version_component(&entry.minecraft_version, "Minecraft в каталоге")?;
+        validate_version_component(&entry.forge_version, "Forge в каталоге")?;
+    }
+    Ok(())
+}
+
+fn validate_catalog(catalog: &BuildCatalog) -> Result<()> {
+    if catalog.schema_version != 1 {
+        bail!("Неподдерживаемая версия каталога: {}. Ожидалась 1.", catalog.schema_version);
+    }
+    if catalog.builds.is_empty() || catalog.builds.len() > MAX_CATALOG_BUILDS {
+        bail!("Каталог должен содержать от 1 до {MAX_CATALOG_BUILDS} сборок.");
+    }
+    let mut ids = HashSet::new();
+    for entry in &catalog.builds {
+        validate_build_id(&entry.id)?;
+        if entry.name.trim().is_empty() || entry.name.len() > 80 {
+            bail!("У сборки {} некорректное название.", entry.id);
+        }
+        if !entry.manifest_url.is_empty() {
+            validate_https_url(&entry.manifest_url, "URL манифеста")?;
+        }
+        if !ids.insert(entry.id.to_ascii_lowercase()) {
+            bail!("В каталоге повторяется ID сборки {}.", entry.id);
+        }
+    }
+    Ok(())
+}
+
+fn validate_build_manifest(entry: &BuildEntry, manifest: &BuildManifest) -> Result<()> {
+    if manifest.schema_version != 1 {
+        bail!("Неподдерживаемая версия манифеста {}: {}.", entry.id, manifest.schema_version);
+    }
+    if manifest.id != entry.id {
+        bail!("ID в манифесте ({}) не совпадает с ID каталога ({}).", manifest.id, entry.id);
+    }
+    if !entry.version.is_empty() && manifest.version != entry.version {
+        bail!("Версия сборки в каталоге ({}) не совпадает с манифестом ({}).", entry.version, manifest.version);
+    }
+    if !entry.minecraft_version.is_empty() && manifest.minecraft_version != entry.minecraft_version {
+        bail!("Версия Minecraft в каталоге ({}) не совпадает с манифестом ({}).", entry.minecraft_version, manifest.minecraft_version);
+    }
+    if !entry.forge_version.is_empty() && manifest.loader.version != entry.forge_version {
+        bail!("Версия Forge в каталоге ({}) не совпадает с манифестом ({}).", entry.forge_version, manifest.loader.version);
+    }
+    validate_version_component(&manifest.minecraft_version, "Minecraft")?;
+    if manifest.loader.kind.to_ascii_lowercase() != "forge" {
+        bail!("Сборка {} использует неподдерживаемый загрузчик {}.", entry.id, manifest.loader.kind);
+    }
+    validate_version_component(&manifest.loader.version, "Forge")?;
+    if manifest.java_major < 8 || manifest.java_major > 99 {
+        bail!("Некорректная версия Java {} в манифесте.", manifest.java_major);
+    }
+    if manifest.files.len() > MAX_MANIFEST_FILES {
+        bail!("В манифесте слишком много файлов (максимум {MAX_MANIFEST_FILES}).");
+    }
+    let mut paths = HashSet::new();
+    for file in &manifest.files {
+        validate_managed_path(&file.path)?;
+        validate_https_url(&file.url, "URL файла сборки")?;
+        validate_sha256(&file.sha256)?;
+        if !paths.insert(file.path.to_ascii_lowercase()) {
+            bail!("В манифесте повторяется путь {}.", file.path);
+        }
+    }
+    Ok(())
+}
+
+fn validate_build_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 48
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        bail!("Недопустимый ID сборки: {id}");
+    }
+    Ok(())
+}
+
+fn validate_version_component(value: &str, label: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 32
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.' || byte == b'-' || byte == b'+')
+    {
+        bail!("Некорректная версия {label}: {value}");
+    }
+    Ok(())
+}
+
+
+fn is_placeholder_url(value: &str) -> bool {
+    value.trim().is_empty() || value.contains("OWNER/") || value.contains("REPLACE_")
+}
+
+fn validate_optional_https(value: &str, label: &str) -> Result<()> {
+    if !value.is_empty() {
+        validate_https_url(value, label)?;
+    }
+    Ok(())
+}
+
+fn validate_https_url(value: &str, label: &str) -> Result<()> {
+    if !value.starts_with("https://") {
+        bail!("{label}: разрешены только HTTPS-ссылки.");
+    }
+    let parsed = reqwest::Url::parse(value).with_context(|| format!("Некорректный URL ({label})"))?;
+    if parsed.host_str().is_none() {
+        bail!("Некорректный URL ({label}).");
+    }
+    Ok(())
+}
+
+fn validate_sha256(value: &str) -> Result<()> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("Некорректный SHA-256: {value}");
+    }
+    Ok(())
+}
+
+fn validate_managed_path(value: &str) -> Result<PathBuf> {
+    if value.is_empty() || value.contains('\\') || value.contains(':') || value.starts_with('/') {
+        bail!("Недопустимый путь файла сборки: {value}");
+    }
+    let path = Path::new(value);
+    if path.is_absolute()
+        || path.components().count() < 2
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        bail!("Путь файла сборки должен указывать на файл внутри разрешённой папки: {value}");
+    }
+    let mut components = path.components();
+    let Some(Component::Normal(first)) = components.next() else {
+        bail!("Недопустимый путь файла сборки: {value}");
+    };
+    let root = first.to_string_lossy().to_ascii_lowercase();
+    let allowed_roots = ["mods", "config", "resourcepacks", "shaderpacks", "defaultconfigs", "scripts"];
+    if !allowed_roots.contains(&root.as_str()) {
+        bail!("Файлы сборки разрешено размещать только в mods/, config/, resourcepacks/, shaderpacks/, defaultconfigs/ и scripts/: {value}");
+    }
+    if root == "mods" && !value.to_ascii_lowercase().ends_with(".jar") {
+        bail!("Файлы в mods/ должны иметь расширение .jar: {value}");
+    }
+    Ok(path.to_path_buf())
+}
+
+fn forge_maven_version(minecraft_version: &str, forge_version: &str) -> String {
+    format!("{minecraft_version}-{forge_version}")
+}
+
+fn instance_paths(paths: &AppPaths, build_id: &str) -> Result<InstancePaths> {
+    validate_build_id(build_id)?;
+    let base = paths.instances.join(build_id);
+    Ok(InstancePaths {
+        minecraft: base.join("minecraft"),
+        game: base.join("game"),
+        managed_files: base.join("managed-files.json"),
+        base,
+    })
+}
+
+fn migrate_legacy_main_instance(paths: &AppPaths, instance: &InstancePaths, build_id: &str) -> Result<()> {
+    if build_id != "main" {
+        return Ok(());
+    }
+    fs::create_dir_all(&instance.base)?;
+    let legacy_minecraft = paths.root.join("minecraft");
+    let legacy_game = paths.root.join("instance");
+    if !instance.minecraft.exists() && legacy_minecraft.exists() {
+        move_or_copy_directory(&legacy_minecraft, &instance.minecraft)?;
+    }
+    if !instance.game.exists() && legacy_game.exists() {
+        move_or_copy_directory(&legacy_game, &instance.game)?;
+    }
+
+    // 0.3.x stored only filenames, not hashes. It is impossible to know whether a file
+    // was edited by the player after the last launcher update. Do not silently adopt these
+    // files as managed: the first 0.4.x sync will back up any existing file it replaces, and
+    // files absent from the new manifest will be left untouched.
+    Ok(())
+}
+
+fn move_or_copy_directory(source: &Path, destination: &Path) -> Result<()> {
+    if destination.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            fs::create_dir_all(destination)?;
+            for entry in WalkDir::new(source).follow_links(false) {
+                let entry = entry?;
+                let relative = entry.path().strip_prefix(source)?;
+                if relative.as_os_str().is_empty() {
+                    continue;
+                }
+                let target = destination.join(relative);
+                if entry.file_type().is_dir() {
+                    fs::create_dir_all(&target)?;
+                } else if entry.file_type().is_file() {
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::copy(entry.path(), &target)?;
+                }
+            }
+            fs::remove_dir_all(source).ok();
+            Ok(())
+        }
+    }
+}
+
+fn ensure_launcher_profiles(minecraft_dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(minecraft_dir)
+        .with_context(|| format!("Не удалось создать папку игры {}", minecraft_dir.display()))?;
+
+    let regular = minecraft_dir.join("launcher_profiles.json");
+    let microsoft_store = minecraft_dir.join("launcher_profiles_microsoft_store.json");
+
+    // Forge's installer checks the standard launcher_profiles.json path.
+    // If the Microsoft Store variant is the only one present, copy it rather
+    // than passing its alternate filename to the installer.
+    if !regular.is_file() {
+        if microsoft_store.is_file() {
+            let raw = fs::read(&microsoft_store)
+                .with_context(|| format!("Не удалось прочитать {}", microsoft_store.display()))?;
+            let parsed: serde_json::Value = serde_json::from_slice(&raw)
+                .with_context(|| format!("Файл {} содержит некорректный JSON", microsoft_store.display()))?;
+            if !parsed.is_object() {
+                bail!("Файл {} должен содержать JSON-объект", microsoft_store.display());
+            }
+            atomic_write(&regular, &raw)
+                .with_context(|| format!("Не удалось создать {}", regular.display()))?;
+        } else {
+            let initial = serde_json::json!({"profiles": {}, "settings": {}, "version": 3});
+            write_json_atomic(&regular, &initial)
+                .with_context(|| format!("Не удалось создать профиль Forge: {}", regular.display()))?;
+        }
+    }
+
+    let raw = fs::read_to_string(&regular)
+        .with_context(|| format!("Не удалось прочитать {}", regular.display()))?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("Файл {} содержит некорректный JSON", regular.display()))?;
+    if !parsed.is_object() {
+        bail!("Файл {} должен содержать JSON-объект", regular.display());
+    }
+    Ok(regular)
+}
+
+fn ensure_forge_installer(minecraft_dir: &Path, forge_maven_version: &str, app: &AppHandle) -> Result<PathBuf> {
+    let installer_dir = minecraft_dir.join("versions").join(".installers");
+    fs::create_dir_all(&installer_dir).context("Не удалось создать папку для установщика Forge")?;
+    let filename = format!("forge-{forge_maven_version}-installer.jar");
+    let installer_path = installer_dir.join(&filename);
+    if installer_path.is_file() {
+        let valid_archive = File::open(&installer_path)
+            .ok()
+            .and_then(|file| ZipArchive::new(file).ok())
+            .is_some();
+        if valid_archive {
+            return Ok(installer_path);
+        }
+        let _ = fs::remove_file(&installer_path);
+    }
+
+    let url = format!(
+        "https://maven.minecraftforge.net/net/minecraftforge/forge/{forge_maven_version}/{filename}"
+    );
+    emit_progress(app, "forge", "Скачиваем установщик Forge…", 64, "running");
+    let client = http_client()?;
+    let bytes = download_bytes_limited(&client, &url, MAX_DOWNLOAD_BYTES, "Forge installer")?;
+    let temporary_path = installer_path.with_extension("jar.download");
+    fs::write(&temporary_path, &bytes).context("Не удалось сохранить загруженный Forge installer")?;
+    let valid_archive = File::open(&temporary_path)
+        .ok()
+        .and_then(|file| ZipArchive::new(file).ok())
+        .is_some();
+    if !valid_archive {
+        let _ = fs::remove_file(&temporary_path);
+        bail!("Forge Maven вернул файл, который не является корректным JAR/ZIP архивом.");
+    }
+    if installer_path.exists() {
+        fs::remove_file(&installer_path)?;
+    }
+    fs::rename(&temporary_path, &installer_path)
+        .context("Не удалось переместить Forge installer в папку установки")?;
+    Ok(installer_path)
+}
+
+fn run_forge_installer(
+    java_exe: &Path,
+    installer_path: &Path,
+    minecraft_dir: &Path,
+    app_root: &Path,
+    forge_maven_version: &str,
+) -> Result<()> {
+    // Forge 1.20.1 client installer checks for one of the standard launcher profile files.
+    // Create the regular file if absent and fail before spawning Java if the target is invalid.
+    let launcher_profiles = ensure_launcher_profiles(minecraft_dir)?;
+    if !launcher_profiles.is_file() {
+        bail!("Перед запуском Forge отсутствует {}.", launcher_profiles.display());
+    }
+
+    let logs_dir = app_root.join("logs");
+    fs::create_dir_all(&logs_dir).context("Не удалось создать папку журналов")?;
+    let launcher_log_path = logs_dir.join("forge-installer.log");
+    let output = Command::new(java_exe)
+        .arg("-jar")
+        .arg(installer_path)
+        .arg("--debug")
+        .arg("--installClient")
+        .arg(minecraft_dir)
+        .current_dir(minecraft_dir)
+        .output()
+        .with_context(|| format!("Не удалось запустить Forge installer через {}", java_exe.display()))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut persisted_log = format!(
+        "A-Project Launcher — Forge installer diagnostics\nForge: {forge_maven_version}\nJava: {}\nInstaller: {}\nWorking directory: {}\nExit status: {}\n\n--- stdout ---\n{}\n\n--- stderr ---\n{}\n",
+        java_exe.display(), installer_path.display(), minecraft_dir.display(), output.status,
+        tail_lines(&stdout, 100, 16_000), tail_lines(&stderr, 100, 16_000),
+    );
+
+    let installer_filename = installer_path.file_name().and_then(|name| name.to_str()).unwrap_or("forge-installer.jar");
+    let sidecar_candidates = [
+        installer_path.with_file_name(format!("{installer_filename}.log")),
+        minecraft_dir.join("installer.log"),
+        installer_path.parent().unwrap_or(minecraft_dir).join("installer.log"),
+    ];
+    let mut copied_sidecar = false;
+    for candidate in sidecar_candidates {
+        if candidate.is_file() {
+            if let Ok(contents) = fs::read_to_string(&candidate) {
+                persisted_log.push_str(&format!(
+                    "\n--- Forge installer log: {} ---\n{}\n",
+                    candidate.display(), tail_lines(&contents, 160, 24_000),
+                ));
+                let _ = fs::copy(&candidate, logs_dir.join("forge-installer-debug.log"));
+                copied_sidecar = true;
+                break;
+            }
+        }
+    }
+    fs::write(&launcher_log_path, &persisted_log)
+        .with_context(|| format!("Не удалось сохранить журнал Forge: {}", launcher_log_path.display()))?;
+
+    if !output.status.success() {
+        let status = output.status.code().map(|code| code.to_string()).unwrap_or_else(|| "неизвестен".to_string());
+        let mut details = format!(
+            "Версия Forge: {forge_maven_version}\nКод завершения: {status}\nJava: {}\nУстановщик: {}\n\nЖурнал лаунчера: {}\n",
+            java_exe.display(), installer_path.display(), launcher_log_path.display(),
+        );
+        if copied_sidecar {
+            details.push_str(&format!("Журнал Forge: {}\n", logs_dir.join("forge-installer-debug.log").display()));
+        } else {
+            details.push_str("Отдельный журнал Forge рядом с установщиком не найден.\n");
+        }
+        details.push_str("\n");
+        details.push_str(&persisted_log);
+        bail!("Не удалось установить Forge (код завершения {status}). Откройте подробности или отправьте файл журнала.\n\n[DETAILS]\n{details}");
+    }
+    Ok(())
+}
+
+fn sync_manifest_files(files: &[ManagedFile], instance: &InstancePaths, app: &AppHandle) -> Result<()> {
+    let mut unique = HashSet::new();
+    let mut new_state = Vec::with_capacity(files.len());
+    for file in files {
+        validate_managed_path(&file.path)?;
+        validate_https_url(&file.url, "URL файла сборки")?;
+        validate_sha256(&file.sha256)?;
+        if !unique.insert(file.path.to_ascii_lowercase()) {
+            bail!("В манифесте повторяется файл {}", file.path);
+        }
+        new_state.push(ManagedFileEntry {
+            path: file.path.clone(),
+            sha256: file.sha256.to_ascii_lowercase(),
+        });
+    }
+
+    let old_state = if instance.managed_files.is_file() {
+        read_json::<ManagedFilesState>(&instance.managed_files)
+            .context("Файл состояния управляемых файлов повреждён")?
+    } else {
+        ManagedFilesState::default()
+    };
+    let old_map: BTreeMap<String, String> = old_state
+        .files
+        .into_iter()
+        .map(|entry| (entry.path.to_ascii_lowercase(), entry.sha256.to_ascii_lowercase()))
+        .collect();
+
+    let client = http_client()?;
+    for (index, file) in files.iter().enumerate() {
+        let relative = validate_managed_path(&file.path)?;
+        let destination = instance.game.join(&relative);
+        let expected = file.sha256.to_ascii_lowercase();
+        let current_hash = if destination.is_file() { Some(sha256_file(&destination)?) } else { None };
+        if current_hash.as_deref() == Some(expected.as_str()) {
+            continue;
+        }
+
+        let percent = 80 + ((index as u16 * 12) / files.len().max(1) as u16) as u8;
+        emit_progress(app, "sync", &format!("Обновляем файлы сборки ({}/{})…", index + 1, files.len()), percent, "running");
+        let bytes = download_bytes_limited(&client, &file.url, MAX_DOWNLOAD_BYTES, &file.path)?;
+        let digest = Sha256::digest(&bytes);
+        let actual_hash = encode_hex(&digest[..]);
+        if actual_hash != expected {
+            bail!("SHA-256 не совпадает для {}. Ожидался {}, получен {}", file.path, expected, actual_hash);
+        }
+
+        if destination.is_file() {
+            let tracked_hash = old_map.get(&file.path.to_ascii_lowercase());
+            let was_locally_modified = tracked_hash.is_some_and(|old| current_hash.as_deref() != Some(old.as_str()));
+            let was_unmanaged = tracked_hash.is_none();
+            if was_locally_modified || was_unmanaged {
+                backup_local_file(&instance.base, &destination, &relative)?;
+            }
+        }
+        atomic_write(&destination, &bytes)
+            .with_context(|| format!("Не удалось сохранить {}", file.path))?;
+    }
+
+    // Remove files that were managed by the previous manifest but are no longer
+    // listed. Do not delete a local edit: compare it with the old managed hash.
+    let new_paths: HashSet<String> = new_state.iter().map(|entry| entry.path.to_ascii_lowercase()).collect();
+    for old in old_map.iter() {
+        if new_paths.contains(old.0) {
+            continue;
+        }
+        let relative = match validate_managed_path(old.0) {
+            Ok(path) => path,
+            Err(_) => continue,
+        };
+        let path = instance.game.join(relative);
+        if path.is_file() && sha256_file(&path).ok().as_deref() == Some(old.1.as_str()) {
+            fs::remove_file(&path).with_context(|| format!("Не удалось удалить устаревший файл {}", path.display()))?;
+        }
+    }
+
+    write_json_atomic(&instance.managed_files, &ManagedFilesState { files: new_state })?;
+    emit_progress(app, "sync", "Сборка синхронизирована.", 94, "running");
+    Ok(())
+}
+
+fn backup_local_file(instance_root: &Path, source: &Path, relative: &Path) -> Result<()> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let backup_root = instance_root.join("backups").join(format!("local-changes-{stamp}"));
+    let backup = backup_root.join(relative);
+    if let Some(parent) = backup.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, &backup).with_context(|| format!("Не удалось сохранить локальную копию {}", source.display()))?;
+    Ok(())
+}
+
+fn validate_mod_filename(name: &str) -> Result<()> {
+    let path = Path::new(name);
+    let is_single_component = path.components().count() == 1
+        && matches!(path.components().next(), Some(Component::Normal(_)));
+    let safe_chars = name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if !is_single_component || !safe_chars || !name.to_ascii_lowercase().ends_with(".jar") || name == ".jar" {
+        bail!("Недопустимое имя файла мода: {name}");
+    }
+    Ok(())
+}
+
+fn monitor_game_process(mut child: Child, app: AppHandle, busy: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let result = child.wait();
+        match result {
+            Ok(status) if status.success() => emit_progress(&app, "game-exited", "Minecraft был закрыт.", 100, "info"),
+            Ok(status) => emit_progress(&app, "game-exited", &format!("Minecraft завершился с кодом {status}. Подробности можно посмотреть в логах игры."), 100, "error"),
+            Err(error) => emit_progress(&app, "game-exited", &format!("Не удалось отследить завершение Minecraft: {error}"), 100, "error"),
+        }
+        busy.store(false, Ordering::SeqCst);
+    });
+}
+
+pub fn report_error(app: &AppHandle, message: &str) {
+    let (summary, details) = message
+        .split_once("\n\n[DETAILS]\n")
+        .map(|(summary, details)| (summary, details))
+        .unwrap_or_else(|| (message.lines().next().unwrap_or("Неизвестная ошибка"), message));
+    let _ = app.emit("launcher-error-details", details.to_string());
+    emit_progress(app, "error", summary, 0, "error");
+}
+
+fn emit_progress(app: &AppHandle, stage: &str, message: &str, percent: u8, status: &str) {
+    let payload = ProgressPayload {
+        stage: stage.to_string(),
+        message: message.to_string(),
+        percent: percent.min(100),
+        status: status.to_string(),
+    };
+    let _ = app.emit("launcher-progress", payload);
+}
+
+fn app_paths() -> Result<AppPaths> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).map(|p| p.join("AppData").join("Local")))
+        .unwrap_or(std::env::current_dir().context("Не удалось определить текущую папку")?);
+    let root = local_app_data.join(APP_NAME);
+    Ok(AppPaths {
+        config: root.join("config.json"),
+        java_root: root.clone(),
+        cache: root.join("cache"),
+        instances: root.join("instances"),
+        root,
+    })
+}
+
+fn load_or_create_config(path: &Path) -> Result<LauncherConfig> {
+    if path.exists() {
+        let content = fs::read_to_string(path).with_context(|| format!("Не удалось прочитать {}", path.display()))?;
+        let mut config: LauncherConfig = serde_json::from_str(&content)
+            .with_context(|| format!("Некорректный JSON в {}", path.display()))?;
+        let mut migrated = false;
+        // If a previous test build persisted the OWNER placeholders, replace
+        // them automatically when the maintainer configures real defaults.
+        if config.catalog_url.contains("OWNER/") && !DEFAULT_CATALOG_URL.contains("OWNER/") {
+            config.catalog_url = DEFAULT_CATALOG_URL.to_string();
+            migrated = true;
+        }
+        if config.updater_endpoint.contains("OWNER/") && !DEFAULT_UPDATER_ENDPOINT.contains("OWNER/") {
+            config.updater_endpoint = DEFAULT_UPDATER_ENDPOINT.to_string();
+            migrated = true;
+        }
+        if migrated {
+            write_json_atomic(path, &config)?;
+        }
+        return Ok(config);
+    }
+    let config = LauncherConfig::default();
+    write_json_atomic(path, &config)?;
+    Ok(config)
+}
+
+fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> {
+    if java_root.exists() {
+        if let Some(java) = find_java_exe(java_root) {
+            emit_progress(app, "java", &format!("Найдена Java {major}"), 12, "running");
+            return Ok(java);
+        }
+    }
+    emit_progress(app, "java", &format!("Скачиваем Temurin JRE {major} для Windows x64…"), 6, "running");
+    fs::create_dir_all(java_root)?;
+    let url = ADOPTIUM_JRE_URL_TEMPLATE.replace("{major}", &major.to_string());
+    let client = http_client()?;
+    let archive_bytes = download_bytes_limited(&client, &url, MAX_DOWNLOAD_BYTES, "архив Java")?;
+    emit_progress(app, "java", &format!("Распаковываем Java {major}…"), 10, "running");
+    let cursor = Cursor::new(archive_bytes);
+    let mut archive = ZipArchive::new(cursor).context("Скачанный файл Java не является ZIP-архивом")?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(relative_path) = entry.enclosed_name() else { continue; };
+        let output_path = java_root.join(relative_path);
+        if entry.is_dir() {
+            fs::create_dir_all(&output_path)?;
+            continue;
+        }
+        if let Some(parent) = output_path.parent() { fs::create_dir_all(parent)?; }
+        let mut output = File::create(&output_path)?;
+        io::copy(&mut entry, &mut output)?;
+    }
+    find_java_exe(java_root).ok_or_else(|| anyhow!("Java скачана, но java.exe не найден. Удалите папку {} и повторите запуск.", java_root.display()))
+}
+
+fn find_java_exe(root: &Path) -> Option<PathBuf> {
+    WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+        .find(|entry| {
+            entry.file_type().is_file()
+                && entry.file_name().to_string_lossy().eq_ignore_ascii_case("java.exe")
+                && entry.path().parent().is_some_and(|parent| parent.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("bin")))
+        })
+        .map(|entry| entry.into_path())
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    let digest = hasher.finalize();
+    Ok(encode_hex(&digest[..]))
+}
+
+fn http_client() -> Result<Client> {
+    Ok(Client::builder()
+        .user_agent(concat!("A-Project-Launcher/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(600))
+        .build()?)
+}
+
+
+fn download_bytes_limited(client: &Client, url: &str, max_bytes: usize, label: &str) -> Result<Vec<u8>> {
+    let response = client
+        .get(url)
+        .send()
+        .with_context(|| format!("Не удалось скачать {label}: {url}"))?
+        .error_for_status()
+        .with_context(|| format!("Сервер вернул HTTP-ошибку при скачивании {label}"))?;
+    if response.url().scheme() != "https" {
+        bail!("Ссылка {label} перенаправила на небезопасный HTTP-адрес. Разрешён только HTTPS.");
+    }
+    if response.content_length().is_some_and(|size| size > max_bytes as u64) {
+        bail!("Размер {label} превышает допустимый лимит {} МБ.", max_bytes / (1024 * 1024));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Не удалось прочитать {label}"))?;
+    if bytes.len() > max_bytes {
+        bail!("Размер {label} превышает допустимый лимит {} МБ.", max_bytes / (1024 * 1024));
+    }
+    Ok(bytes)
+}
+
+fn cache_busted_metadata_url(raw_url: &str) -> Result<Url> {
+    let mut url = Url::parse(raw_url).context("Некорректный URL каталога или манифеста")?;
+    let refresh_token = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .to_string();
+    url.query_pairs_mut()
+        .append_pair("_a_project_refresh", &refresh_token);
+    Ok(url)
+}
+
+fn fetch_json<T: DeserializeOwned>(client: &Client, url: &str) -> Result<T> {
+    validate_https_url(url, "URL")?;
+
+    // GitHub raw content may be served through intermediary caches. Every explicit
+    // catalog/manifest refresh gets a unique cache key and no-cache request headers,
+    // so a successful refresh cannot silently rewrite the local cache with stale JSON.
+    let refresh_url = cache_busted_metadata_url(url)?;
+
+    let response = client
+        .get(refresh_url)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store, max-age=0")
+        .header(reqwest::header::PRAGMA, "no-cache")
+        .send()
+        .context("Не удалось получить каталог или манифест")?
+        .error_for_status()
+        .context("Сервер вернул HTTP-ошибку для каталога или манифеста")?;
+    if response.url().scheme() != "https" {
+        bail!("URL каталога или манифеста перенаправил на небезопасный HTTP-адрес. Разрешён только HTTPS.");
+    }
+    if response.content_length().is_some_and(|size| size > MAX_METADATA_BYTES as u64) {
+        bail!("Каталог или манифест превышает допустимый лимит {} МБ.", MAX_METADATA_BYTES / (1024 * 1024));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_METADATA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .context("Не удалось прочитать каталог или манифест")?;
+    if bytes.len() > MAX_METADATA_BYTES {
+        bail!("Каталог или манифест превышает допустимый лимит {} МБ.", MAX_METADATA_BYTES / (1024 * 1024));
+    }
+    serde_json::from_slice(&bytes).context("Сервер вернул некорректный JSON")
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let raw = fs::read(path).with_context(|| format!("Не удалось прочитать {}", path.display()))?;
+    serde_json::from_slice(&raw).with_context(|| format!("Некорректный JSON в {}", path.display()))
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+    let bytes = serde_json::to_vec_pretty(value)?;
+    atomic_write(path, &bytes)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
+    let temp = path.with_file_name(format!(".{filename}.{stamp}.tmp"));
+    fs::write(&temp, bytes)?;
+    if path.exists() {
+        let backup = path.with_file_name(format!(".{filename}.{stamp}.bak"));
+        fs::rename(path, &backup).with_context(|| format!("Не удалось временно сохранить старый файл {}", path.display()))?;
+        match fs::rename(&temp, path) {
+            Ok(()) => { let _ = fs::remove_file(backup); Ok(()) }
+            Err(error) => {
+                let _ = fs::rename(&backup, path);
+                let _ = fs::remove_file(&temp);
+                Err(error).with_context(|| format!("Не удалось атомарно заменить {}", path.display()))
+            }
+        }
+    } else {
+        fs::rename(&temp, path).with_context(|| format!("Не удалось сохранить {}", path.display()))
+    }
+}
+
+trait EmptyStringFallback {
+    fn if_empty(self, fallback: &str) -> String;
+}
+
+impl EmptyStringFallback for String {
+    fn if_empty(self, fallback: &str) -> String {
+        if self.trim().is_empty() { fallback.to_string() } else { self }
+    }
+}
+
+fn tail_lines(input: &str, max_lines: usize, max_chars: usize) -> String {
+    let lines: Vec<&str> = input.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let joined = lines[start..].join("\n");
+    if joined.len() > max_chars {
+        let minimum_start = joined.len().saturating_sub(max_chars);
+        let safe_start = joined.char_indices().find(|(index, _)| *index >= minimum_start).map(|(index, _)| index).unwrap_or(0);
+        format!("…\n{}", &joined[safe_start..])
+    } else { joined }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        cache_busted_metadata_url, ensure_launcher_profiles, forge_maven_version,
+        normalize_build_manifest, validate_build_id, validate_build_manifest,
+        validate_managed_path, validate_remote_catalog,
+        BuildCatalog, BuildEntry, BuildManifest, LauncherConfig,
+    };
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn metadata_refresh_url_preserves_existing_query_and_adds_cache_buster() {
+        let url = cache_busted_metadata_url(
+            "https://raw.githubusercontent.com/user/repo/main/catalog/index.json?raw=1",
+        )
+        .unwrap();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.query_pairs().find(|(key, _)| key == "raw").unwrap().1, "1");
+        assert!(url.query_pairs().any(|(key, value)| {
+            key == "_a_project_refresh" && !value.is_empty()
+        }));
+    }
+
+    #[test]
+    fn forge_coordinate_includes_minecraft_version() {
+        assert_eq!(forge_maven_version("1.20.1", "47.4.29"), "1.20.1-47.4.29");
+    }
+
+    #[test]
+    fn build_ids_reject_path_traversal() {
+        assert!(validate_build_id("main").is_ok());
+        assert!(validate_build_id("../outside").is_err());
+        assert!(validate_build_id("my_build-2").is_ok());
+    }
+
+    #[test]
+    fn managed_paths_are_limited_to_files_in_allowed_folders() {
+        assert!(validate_managed_path("mods/example.jar").is_ok());
+        assert!(validate_managed_path("config/example.toml").is_ok());
+        assert!(validate_managed_path("../../launcher.exe").is_err());
+        assert!(validate_managed_path("versions/mod.jar").is_err());
+        assert!(validate_managed_path("mods").is_err());
+    }
+
+    #[test]
+    fn remote_catalog_requires_one_manifest_per_build() {
+        let catalog = BuildCatalog {
+            schema_version: 1,
+            builds: vec![BuildEntry {
+                id: "main".to_string(),
+                name: "Main".to_string(),
+                description: String::new(),
+                manifest_url: String::new(),
+                version: "1.0.0".to_string(),
+                minecraft_version: "1.20.1".to_string(),
+                forge_version: "47.4.29".to_string(),
+                recommended: true,
+            }],
+        };
+        assert!(validate_remote_catalog(&catalog).is_err());
+    }
+
+    #[test]
+    fn default_config_does_not_contain_dummy_distribution_urls() {
+        let config = LauncherConfig::default();
+        assert!(config.catalog_url.is_empty());
+        assert!(config.updater_endpoint.is_empty());
+    }
+
+    #[test]
+    fn remote_catalog_requires_explicit_minecraft_and_forge_versions() {
+        let catalog = BuildCatalog {
+            schema_version: 1,
+            builds: vec![BuildEntry {
+                id: "main".to_string(),
+                name: "Main".to_string(),
+                description: String::new(),
+                manifest_url: "https://example.com/main.json".to_string(),
+                version: "1.0.0".to_string(),
+                minecraft_version: String::new(),
+                forge_version: "47.4.29".to_string(),
+                recommended: true,
+            }],
+        };
+        assert!(validate_remote_catalog(&catalog).is_err());
+    }
+
+    #[test]
+    fn omitted_manifest_versions_are_inherited_from_catalog() {
+        let entry = BuildEntry {
+            id: "technical".to_string(),
+            name: "Technical".to_string(),
+            description: String::new(),
+            manifest_url: "https://example.com/technical.json".to_string(),
+            version: "2.0.0".to_string(),
+            minecraft_version: "1.20.1".to_string(),
+            forge_version: "47.4.29".to_string(),
+            recommended: false,
+        };
+        let normalized = normalize_build_manifest(&entry, &LauncherConfig::default(), BuildManifest::default());
+        assert_eq!(normalized.id, "technical");
+        assert_eq!(normalized.name, "Technical");
+        assert_eq!(normalized.version, "2.0.0");
+        assert_eq!(normalized.minecraft_version, "1.20.1");
+        assert_eq!(normalized.loader.kind, "forge");
+        assert_eq!(normalized.loader.version, "47.4.29");
+        assert_eq!(normalized.java_major, 17);
+        assert!(validate_build_manifest(&entry, &normalized).is_ok());
+    }
+
+    #[test]
+    fn manifest_cannot_silently_disagree_with_catalog_version() {
+        let entry = BuildEntry {
+            id: "main".to_string(),
+            name: "Main".to_string(),
+            description: String::new(),
+            manifest_url: "https://example.com/main.json".to_string(),
+            version: "1.0.0".to_string(),
+            minecraft_version: "1.20.1".to_string(),
+            forge_version: "47.4.29".to_string(),
+            recommended: true,
+        };
+        let mut manifest = BuildManifest::default();
+        manifest.id = "main".to_string();
+        manifest.name = "Main".to_string();
+        manifest.version = "1.1.0".to_string();
+        manifest.minecraft_version = "1.20.1".to_string();
+        manifest.loader.kind = "forge".to_string();
+        manifest.loader.version = "47.4.29".to_string();
+        manifest.java_major = 17;
+        assert!(validate_build_manifest(&entry, &manifest).is_err());
+    }
+
+    #[test]
+    fn forge_profile_file_is_created_at_the_standard_path() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("a-project-forge-profile-test-{stamp}"));
+        fs::create_dir_all(&root).unwrap();
+        let path = ensure_launcher_profiles(&root).unwrap();
+        assert_eq!(path.file_name().unwrap().to_string_lossy(), "launcher_profiles.json");
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(json.is_object());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn existing_launcher_profiles_are_preserved() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("a-project-existing-profile-test-{stamp}"));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("launcher_profiles.json");
+        let original = br#"{"profiles":{"player":{}},"settings":{},"version":3}"#;
+        fs::write(&path, original).unwrap();
+        ensure_launcher_profiles(&root).unwrap();
+        assert_eq!(fs::read(&path).unwrap().as_slice(), original);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn microsoft_store_profile_is_copied_to_standard_forge_path() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("a-project-store-profile-test-{stamp}"));
+        fs::create_dir_all(&root).unwrap();
+        let store = root.join("launcher_profiles_microsoft_store.json");
+        let original = br#"{"profiles":{},"settings":{},"version":3}"#;
+        fs::write(&store, original).unwrap();
+        let standard = ensure_launcher_profiles(&root).unwrap();
+        assert_eq!(standard.file_name().unwrap().to_string_lossy(), "launcher_profiles.json");
+        assert_eq!(fs::read(&standard).unwrap().as_slice(), original);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

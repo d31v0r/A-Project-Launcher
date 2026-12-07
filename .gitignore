@@ -1,0 +1,6 @@
+/target/
+*.log
+/dist/
+.env
+*.key
+*.key.pub

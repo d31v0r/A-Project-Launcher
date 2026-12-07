@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <title>A-Project Launcher</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">A</div>
+        <div class="brand-name"><strong>A-Project</strong><span>Launcher</span></div>
+      </div>
+      <button class="icon-button" id="settings-button" type="button" aria-label="Настройки" title="Настройки">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="m19.4 13.5 1.1.85-1.1 1.9-1.3-.46a7.9 7.9 0 0 1-1.55.9l-.2 1.38h-2.2l-.2-1.38a7.9 7.9 0 0 1-1.55-.9l-1.3.46-1.1-1.9 1.1-.85a7.7 7.7 0 0 1 0-1.8l-1.1-.85 1.1-1.9 1.3.46a7.9 7.9 0 0 1 1.55-.9l.2-1.38h2.2l.2 1.38a7.9 7.9 0 0 1 1.55.9l1.3-.46 1.1 1.9-1.1.85a7.7 7.7 0 0 1 0 1.8Z" transform="translate(-2 -2) scale(1.08)"/></svg>
+      </button>
+    </header>
+
+    <main class="main-content">
+      <section class="intro">
+        <p class="eyebrow">A-PROJECT SERVER</p>
+        <h1 id="main-title">Выберите сборку</h1>
+        <p class="subtitle" id="main-subtitle">Minecraft · Forge</p>
+      </section>
+
+      <section class="launch-card" aria-label="Запуск Minecraft">
+        <div class="field-heading">
+          <label for="build-select">Игровая сборка</label>
+          <button class="text-button" id="refresh-builds" type="button">Обновить список</button>
+        </div>
+        <select id="build-select" aria-label="Выбор сборки" disabled>
+          <option value="">Загрузка сборок…</option>
+        </select>
+        <p class="build-description" id="build-description">Получаем список доступных сборок.</p>
+
+        <label class="username-label" for="username">Игровой ник</label>
+        <input id="username" type="text" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Введите ник">
+        <button class="play-button" id="play-button" type="button" disabled>
+          <span id="play-button-label">Играть</span>
+          <svg class="play-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.4c0-.55.6-.88 1.07-.58l6.3 4.02a.7.7 0 0 1 0 1.18l-6.3 4.02A.7.7 0 0 1 5 11.46V3.4Z"/></svg>
+        </button>
+
+        <div class="launch-status" aria-live="polite">
+          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <p id="progress-message">Готово к запуску</p>
+          <span class="sr-only" id="stage-label">Ожидает запуска</span>
+          <span class="sr-only" id="status-pill">ГОТОВ</span>
+          <span class="sr-only" id="progress-percent">0%</span>
+        </div>
+
+        <div class="error-box" id="error-box" hidden>
+          <p class="error-message" id="error-message"></p>
+          <details class="error-details"><summary>Показать подробности</summary><pre id="error-detail-text"></pre></details>
+        </div>
+      </section>
+
+      <div class="update-box" id="update-box" hidden>
+        <div><strong id="update-title">Доступно обновление</strong><p id="update-notes"></p></div>
+        <button class="save-button" id="install-update" type="button">Обновить</button>
+      </div>
+
+      <section class="settings-panel" id="settings-panel" hidden>
+        <div class="settings-heading">
+          <div><h2>Настройки</h2><p>Источники сборок и обновлений</p></div>
+          <button class="close-button" id="close-settings" type="button" aria-label="Закрыть">×</button>
+        </div>
+        <label class="setting-field">
+          <span>URL каталога сборок</span>
+          <input id="catalog-url" type="url" placeholder="https://raw.githubusercontent.com/.../catalog/index.json">
+        </label>
+        <label class="setting-field">
+          <span>URL обновлений лаунчера</span>
+          <input id="updater-endpoint" type="url" placeholder="https://github.com/OWNER/REPO/releases/latest/download/latest.json">
+        </label>
+        <p class="settings-path" id="settings-path"></p>
+        <div class="settings-actions">
+          <button class="save-button" id="save-settings" type="button">Сохранить</button>
+          <button class="secondary-button" id="check-updates" type="button">Проверить обновления</button>
+        </div>
+        <p class="settings-hint" id="updater-hint">Для активации автообновления нужен публичный ключ Tauri. Инструкция есть в README.</p>
+      </section>
+
+      <details class="activity-panel">
+        <summary>Журнал</summary>
+        <button class="clear-button" id="clear-log" type="button">Очистить</button>
+        <div class="activity-log" id="activity-log" aria-live="polite"><div class="log-entry">Лаунчер готов к работе.</div></div>
+      </details>
+    </main>
+
+    <footer class="footer"><span>A-Project Launcher</span><span id="launcher-version">Windows · Offline</span></footer>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

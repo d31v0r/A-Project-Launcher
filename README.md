@@ -1,0 +1,270 @@
+# A-Project Launcher 0.4.3
+
+Windows x64 Minecraft launcher built with Rust + Tauri 2. UI is intentionally minimal. Authentication is offline username-only; the server must allow offline-mode connections.
+
+## What's included
+
+- A remote build catalog (`catalog/index.json`) with multiple named profiles.
+- Separate Minecraft installation and game directory for each build ID.
+- Per-build manifests defining Minecraft, Forge, Java and managed files.
+- Incremental file synchronization by SHA-256.
+- Safe cleanup: only previously managed files that still match their recorded hash are removed.
+- Local modifications to files that need replacing are backed up under the build's `backups/` directory.
+- Catalog and manifest caching for temporary network failures during startup/game launch. Manual catalog refresh bypasses stale-cache fallback and reports remote errors clearly.
+- Tauri updater integration with mandatory signed updates.
+- Migration of the previous 0.3.x `minecraft/` and `instance/` folders into the `main` profile when possible. The old 0.3.x managed-mod list stored filenames but not hashes, so those legacy files are treated as unmanaged on first 0.4.x launch: this deliberately avoids deleting a file the player may have edited.
+- The Forge installer compatibility fix: verify the vanilla version JSON is installed in the target instance, then create/validate `launcher_profiles.json` before running the Forge client installer. The same preflight is repeated immediately before the installer process starts.
+
+## Build locally
+
+Requirements:
+
+- Windows 10/11 x64
+- Rust stable **1.94 or newer** (required by the current Tauri updater documentation/dependency line)
+- Microsoft C++ Build Tools, workload "Desktop development with C++"
+- WebView2 Runtime
+
+Install/update Rust:
+
+```powershell
+rustup update stable
+rustup default stable
+rustc --version
+```
+
+Build the development executable:
+
+```powershell
+cargo test --all-targets
+cargo build --release
+```
+
+Output:
+
+```text
+target\release\a-project-launcher.exe
+```
+
+For a distributable, signed NSIS installer and updater bundle, install Tauri CLI and set the signing key environment variable:
+
+```powershell
+cargo install tauri-cli --version "^2" --locked
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\a-project.key" -Raw
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "YOUR_KEY_PASSWORD"
+cargo tauri build --bundles nsis
+```
+
+The updater bundle and `.sig` are produced under `target\release\bundle\nsis\`. Do not distribute unsigned `cargo build` executables as automatic-update packages.
+
+## First launch and settings
+
+The launcher creates its data directory under:
+
+```text
+%LOCALAPPDATA%\A-Project Launcher\
+```
+
+The main UI has a build selector, username field and Play button. The default catalog and updater URLs are intentionally empty. Configure the catalog URL in Settings or set a publisher-owned default in `src/launcher.rs`. The updater remains disabled until its public key and release endpoint are configured by the publisher. The gear/settings screen can override the two URLs for testing:
+
+- **Build catalog URL** — HTTPS URL to `catalog/index.json` in your distribution repository. Leave it empty to use the local fallback profile (`main`) and legacy `mod_manifest_url` from an old `config.json`.
+- **Launcher update URL** — HTTPS URL to the `latest.json` asset uploaded by the Tauri GitHub release workflow. The app updater remains disabled until its public signing key is configured in `src/main.rs` and `tauri.conf.json`.
+
+The selected build ID is saved in `config.json` and restored at next launch.
+
+## Distribution repository layout
+
+The archive contains examples in `distribution/`. Create a separate public repository for game distribution, for example:
+
+```text
+A-Project-Distribution/
+├── catalog/
+│   └── index.json
+└── manifests/
+    ├── main.json
+    ├── technical.json
+    └── experimental.json
+```
+
+Copy `distribution/catalog/index.example.json` to `catalog/index.json`. Copy the manifest examples to real JSON files and replace `OWNER` and all placeholder hashes/URLs. The example manifests are templates only and will fail validation until every URL and SHA-256 is real.
+
+Example catalog entry:
+
+```json
+{
+  "id": "main",
+  "name": "Основная сборка",
+  "description": "Основной игровой профиль A-Project",
+  "version": "1.0.0",
+  "minecraft_version": "1.20.1",
+  "forge_version": "47.4.29",
+  "manifest_url": "https://raw.githubusercontent.com/OWNER/A-Project-Distribution/main/manifests/main.json",
+  "recommended": true
+}
+```
+
+The IDs must be unique and contain only ASCII letters, numbers, `_` or `-` (maximum 48 characters). The catalog schema version is currently `1`.
+
+## Build manifest schema
+
+Every build has its own manifest. Example:
+
+```json
+{
+  "schema_version": 1,
+  "id": "main",
+  "name": "Основная сборка",
+  "version": "1.0.0",
+  "minecraft_version": "1.20.1",
+  "loader": {
+    "type": "forge",
+    "version": "47.4.29"
+  },
+  "java_major": 17,
+  "files": [
+    {
+      "path": "mods/example-mod.jar",
+      "url": "https://github.com/OWNER/A-Project-Distribution/releases/download/main-1.0.0/example-mod.jar",
+      "sha256": "64_HEX_CHARACTERS"
+    },
+    {
+      "path": "config/example-mod.toml",
+      "url": "https://github.com/OWNER/A-Project-Distribution/releases/download/main-1.0.0/example-mod.toml",
+      "sha256": "64_HEX_CHARACTERS"
+    }
+  ]
+}
+```
+
+Allowed managed roots are `mods/`, `config/`, `resourcepacks/`, `shaderpacks/`, `defaultconfigs/` and `scripts/`. `mods/` entries must be `.jar` files. Paths cannot be absolute or contain `..`, drive letters or backslashes. URLs must use HTTPS. Every SHA-256 must match the downloaded file.
+
+Calculate a hash in PowerShell:
+
+```powershell
+(Get-FileHash .\example-mod.jar -Algorithm SHA256).Hash.ToLower()
+```
+
+The launcher skips files that already match. Files removed from a newer manifest are deleted only if their current hash still matches the previous launcher-managed hash. If a managed file was edited locally and the manifest now needs to replace it, a copy is saved under:
+
+```text
+%LOCALAPPDATA%\A-Project Launcher\instances\<build-id>\backups\local-changes-<timestamp>\
+```
+
+Each build is isolated:
+
+```text
+instances/<build-id>/
+├── minecraft/       # libraries, versions, Forge profile
+├── game/            # mods, config, saves, resourcepacks, shaderpacks
+├── backups/         # local files backed up before replacement
+└── managed-files.json
+```
+
+Java runtimes are shared by Java major version (`runtime-java17`, etc.).
+
+## Launcher self-updater setup (0.4.4)
+
+The updater is wired into the UI and Rust backend. It uses Tauri's signed updater bundles. The public key is embedded at compile time from `TAURI_UPDATER_PUBLIC_KEY`; the release endpoint is embedded from `TAURI_UPDATER_ENDPOINT`. The GitHub release workflow sets the endpoint automatically to:
+
+`https://github.com/<owner>/<repo>/releases/latest/download/latest.json`
+
+The public key is not secret. The private signing key must never be committed, uploaded as a normal repository file, or sent in chat. Tauri checks update bundle signatures against the embedded public key; the Rust `UpdaterBuilder` overrides the empty static `pubkey` and `endpoints` values in `tauri.conf.json` at runtime.
+
+### 1. Create the launcher source repository
+
+Create a GitHub repository named `A-Project-Launcher` under the publisher account (for this setup, `d31v0r/A-Project-Launcher`). Upload the contents of this project archive to the repository root, including `.github/workflows/release.yml`. The repository can be public; no GitHub token is embedded in the application. Public repositories allow the app to download `latest.json` and release assets without authentication.
+
+### 2. Generate a Tauri signing key pair once
+
+Run in PowerShell from any folder after installing Tauri CLI:
+
+```powershell
+cargo install tauri-cli --version "^2" --locked
+New-Item -ItemType Directory -Force "$HOME\.tauri" | Out-Null
+cargo tauri signer generate -w "$HOME\.tauri\a-project.key"
+```
+
+The command creates a private key and a public key file (normally `a-project.key.pub`). Keep a secure offline backup of the private key. Do not regenerate the key for every release. If the private key is lost, existing installations cannot verify packages signed with a replacement key.
+
+### 3. Add the public key as a repository variable
+
+In the launcher repository open **Settings → Secrets and variables → Actions → Variables → New repository variable**:
+
+- Name: `TAURI_UPDATER_PUBLIC_KEY`
+- Value: the full contents of `$HOME\.tauri\a-project.key.pub` (public key only)
+
+The public key is intentionally a repository variable, not a secret. The release workflow embeds it into the compiled launcher.
+
+### 4. Add private signing material as Actions secrets
+
+In **Settings → Secrets and variables → Actions → Secrets → New repository secret**, add:
+
+- `TAURI_SIGNING_PRIVATE_KEY` — the full contents of `$HOME\.tauri\a-project.key` (private key).
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — the password used when generating the key. If the key has no password, add an empty value if GitHub allows it; otherwise omit this secret.
+
+Never put either private value in `Cargo.toml`, `tauri.conf.json`, source code, the Distribution repository, or this chat.
+
+### 5. Publish the first updater-enabled release
+
+The existing 0.4.3 build does not contain the updater's public key, so it cannot update itself to the first signed version. The first updater-enabled version is a **bootstrap update**: build and publish `v0.4.4`, then manually download and install its signed NSIS setup from GitHub Releases once. After 0.4.4 is installed, later signed releases can be installed from inside the launcher.
+
+The `.github/workflows/release.yml` workflow runs on tags matching `v*`. It validates the public key and private signing secret, runs `cargo test --all-targets`, builds the signed NSIS bundle, uploads the installer and signature, and asks `tauri-apps/tauri-action` to publish `latest.json`. `TAURI_UPDATER_ENDPOINT` is set automatically from `github.repository`; there is no need to type a placeholder URL into the app.
+
+For each future release:
+
+1. Update the version in both `Cargo.toml` and `tauri.conf.json` to the same SemVer.
+2. Update `CHANGELOG.md`.
+3. Commit and push the changes.
+4. Create and push a matching tag, for example:
+
+```powershell
+git tag v0.4.5
+git push origin v0.4.5
+```
+
+5. Wait for the **Publish signed A-Project Launcher** workflow to complete. Confirm the GitHub Release contains the NSIS installer, its `.sig`, and `latest.json`.
+6. Launch A-Project Launcher 0.4.4 and use **Settings → Проверить обновления**. The app should offer the newer release.
+
+Do not distribute a loose EXE produced by `cargo build --release` as the auto-update bootstrap. Install the NSIS setup generated by the signed release workflow.
+
+## Compatibility and limitations in 0.4.4
+
+- Windows x64 only.
+- Offline username authentication only.
+- Forge is currently the only supported loader.
+- The default legacy profile remains Minecraft 1.20.1 / Forge 47.4.29.
+- Remote catalog and manifest URLs must be public HTTPS endpoints; this version does not implement GitHub token/private repository access.
+- Catalogs and manifests are fetched over HTTPS and cached; HTTPS-to-HTTP redirects are rejected; downloaded files are SHA-256 checked against the manifest. The manifests themselves are not yet cryptographically signed, so keep write access to the distribution repository restricted.
+- App self-update is integrated. It becomes active in signed release builds after the `TAURI_UPDATER_PUBLIC_KEY` repository variable and signing secrets are configured. The first 0.4.4 installation must be performed manually from the signed NSIS release; later versions can update in-app.
+- The Rust project cannot be compiler-tested in the generation environment because Rust/Cargo are unavailable there. Run `cargo build --release` on Windows and send the full compiler output if it fails.
+
+
+## Forge installation preflight in 0.4.1
+
+Before running the Forge installer, the launcher now verifies that the exact vanilla version JSON exists at `instances/<build-id>/minecraft/versions/<minecraft-version>/<minecraft-version>.json` and that `mc-launcher-core` can load it. It then ensures the standard `launcher_profiles.json` file exists in that same target directory. This matches the Forge client installer's preflight check, which accepts `launcher_profiles.json` or `launcher_profiles_microsoft_store.json`. If the vanilla profile is missing, Forge is not started and the error shows the exact expected path.
+
+The previous 0.3.x managed-mod state recorded only filenames, not their hashes. During migration those files are therefore not automatically adopted as managed files. This is intentional: the launcher cannot reliably distinguish the original JAR from a player-edited JAR. Existing files are backed up if a new manifest later needs to replace them; old files absent from the first new manifest are left in place for manual review.
+
+
+## Installation diagnostics
+
+After attempting to install or launch a build, you can run the included PowerShell check from the project folder:
+
+```powershell
+.\diagnostics\verify-install.ps1 -BuildId main -MinecraftVersion 1.20.1 -ForgeVersion 47.4.29 -JavaMajor 17
+```
+
+It checks the Java executable, vanilla and Forge version JSON files, installer JAR, launcher profile file, Forge libraries directory, and instance game directory. It does not modify or delete game files. If a check fails, include the output and `%LOCALAPPDATA%\A-Project Launcher\logs\forge-installer.log` when reporting the issue.
+
+
+## Обновление каталога и манифестов в 0.4.2
+
+Кнопка «Обновить список» выполняет новый HTTPS-запрос каталога с уникальным `_a_project_refresh` query-параметром и заголовками `Cache-Control: no-cache, no-store` / `Pragma: no-cache`. Аналогичный механизм используется для манифестов сборок. Это помогает получать свежие данные GitHub Raw вместо промежуточной CDN-копии.
+
+## Принудительное обновление каталога в 0.4.3
+
+При ручном нажатии «Обновить список» лаунчер запрещает fallback на `catalog-cache.json`. Если GitHub недоступен, приложение сохраняет последний отображённый каталог, показывает ошибку и не сообщает об успешном обновлении. При успешном запросе уведомление показывает версию выбранной сборки. При старте и запуске игры локальный кэш по-прежнему может использоваться при временном отсутствии сети.
+
+
+## 0.4.2: обновление каталога и манифестов
+
+При загрузке каталога и манифеста лаунчер добавляет уникальный `_a_project_refresh` query-параметр и отправляет заголовки `Cache-Control: no-cache, no-store` и `Pragma: no-cache`. Это снижает вероятность получить устаревшее содержимое из CDN-кэша GitHub Raw при ручном обновлении списка сборок.
