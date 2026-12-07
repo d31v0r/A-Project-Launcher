@@ -5,7 +5,8 @@ Windows x64 Minecraft launcher built with Rust + Tauri 2. UI is intentionally mi
 ## What's included
 
 - A remote build catalog (`catalog/index.json`) with multiple named profiles.
-- Separate Minecraft installation and game directory for each build ID.
+- Separate Minecraft version profiles and game directories for each build ID.
+- Shared Minecraft `assets/` and `libraries/` storage across builds using Windows NTFS junctions; profile `versions/`, mods, configs, worlds and saves remain isolated.
 - Per-build manifests defining Minecraft, Forge, Java and managed files.
 - Incremental file synchronization by SHA-256.
 - Safe cleanup: only previously managed files that still match their recorded hash are removed.
@@ -149,17 +150,25 @@ The launcher skips files that already match. Files removed from a newer manifest
 %LOCALAPPDATA%\A-Project Launcher\instances\<build-id>\backups\local-changes-<timestamp>\
 ```
 
-Each build is isolated:
+Each build has its own version profiles and game directory. Large immutable Minecraft data is shared:
 
 ```text
-instances/<build-id>/
-├── minecraft/       # libraries, versions, Forge profile
-├── game/            # mods, config, saves, resourcepacks, shaderpacks
-├── backups/         # local files backed up before replacement
-└── managed-files.json
+%LOCALAPPDATA%\A-Project Launcher\
+├── shared\minecraft\
+│   ├── assets\       # common asset indexes and objects
+│   └── libraries\    # common Maven libraries and natives
+├── instances\<build-id>\
+│   ├── minecraft\
+│   │   ├── assets\      # NTFS junction to shared\minecraft\assets
+│   │   ├── libraries\   # NTFS junction to shared\minecraft\libraries
+│   │   └── versions\    # isolated vanilla/Forge profiles
+│   ├── game\            # isolated mods, config, saves and resourcepacks
+│   ├── backups\         # local files backed up before replacement
+│   └── managed-files.json
+└── runtime-java17\      # Java runtimes shared by Java major version
 ```
 
-Java runtimes are shared by Java major version (`runtime-java17`, etc.).
+On first use, existing per-build assets and libraries are copied into the shared store. Existing files are never overwritten if their contents differ: in that case, or when NTFS junctions are unavailable, that particular folder remains local to the build. This fallback preserves launchability and user data rather than risking a broken library or destructive migration.
 
 ## Distribution metadata signatures (0.5.0)
 

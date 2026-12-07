@@ -94,7 +94,10 @@ fn sign_file(private_path: &Path, json_path: &Path) -> Result<(), Box<dyn Error>
     let payload = fs::read(json_path)?;
     let signature = signing_key.sign(&payload);
     let signature_path = signature_path_for(json_path);
-    fs::write(&signature_path, format!("{}\n", encode_hex(&signature.to_bytes())))?;
+    fs::write(
+        &signature_path,
+        format!("{}\n", encode_hex(&signature.to_bytes())),
+    )?;
     println!("Signed {}", json_path.display());
     println!("Signature: {}", signature_path.display());
     Ok(())

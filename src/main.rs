@@ -53,8 +53,7 @@ fn save_settings(
     catalog_url: String,
     updater_endpoint: String,
 ) -> Result<launcher::SettingsData, String> {
-    launcher::update_settings(&catalog_url, &updater_endpoint)
-        .map_err(|error| format!("{error:#}"))
+    launcher::update_settings(&catalog_url, &updater_endpoint).map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
@@ -94,12 +93,9 @@ fn start_game(
 
     let worker_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = launcher::run_launch_pipeline(
-            username,
-            build_id,
-            worker_app.clone(),
-            busy.clone(),
-        ) {
+        if let Err(error) =
+            launcher::run_launch_pipeline(username, build_id, worker_app.clone(), busy.clone())
+        {
             launcher::report_error(&worker_app, &format!("{error:#}"));
             busy.store(false, Ordering::SeqCst);
         }
@@ -114,8 +110,14 @@ async fn check_launcher_update(
 ) -> Result<AppUpdateResponse, String> {
     let endpoint = launcher::updater_endpoint().map_err(|error| format!("{error:#}"))?;
     if endpoint.trim().is_empty() {
-        *state.pending.lock().map_err(|_| "Не удалось получить состояние обновления".to_string())? = None;
-        return Ok(AppUpdateResponse { configured: false, update: None });
+        *state
+            .pending
+            .lock()
+            .map_err(|_| "Не удалось получить состояние обновления".to_string())? = None;
+        return Ok(AppUpdateResponse {
+            configured: false,
+            update: None,
+        });
     }
     if TAURI_UPDATER_PUBLIC_KEY.trim().is_empty() {
         return Err(
@@ -124,7 +126,8 @@ async fn check_launcher_update(
         );
     }
 
-    let endpoint = Url::parse(&endpoint).map_err(|error| format!("Некорректный URL обновлений: {error}"))?;
+    let endpoint =
+        Url::parse(&endpoint).map_err(|error| format!("Некорректный URL обновлений: {error}"))?;
     let updater = app
         .updater_builder()
         .pubkey(TAURI_UPDATER_PUBLIC_KEY.trim())
@@ -144,8 +147,14 @@ async fn check_launcher_update(
         notes: update.body.clone(),
         date: update.date.as_ref().map(|date| date.to_string()),
     });
-    *state.pending.lock().map_err(|_| "Не удалось сохранить состояние обновления".to_string())? = update;
-    Ok(AppUpdateResponse { configured: true, update: info })
+    *state
+        .pending
+        .lock()
+        .map_err(|_| "Не удалось сохранить состояние обновления".to_string())? = update;
+    Ok(AppUpdateResponse {
+        configured: true,
+        update: info,
+    })
 }
 
 #[tauri::command]

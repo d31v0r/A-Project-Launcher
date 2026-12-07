@@ -2,6 +2,8 @@
 
 ## 0.5.0
 
+- Share Minecraft assets and Maven libraries between build profiles through Windows NTFS junctions while keeping version profiles and game data isolated.
+- Migrate existing per-profile assets/libraries without overwriting byte-different files; keep a profile-local folder when a safe merge or junction is not possible.
 - Require detached Ed25519 signatures for remote build catalogs and manifests.
 - Verify exact JSON bytes before parsing metadata or downloading any managed files.
 - Cache signed raw metadata and re-verify signatures before offline fallback.
