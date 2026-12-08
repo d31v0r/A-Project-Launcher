@@ -1,43 +1,152 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+const previewListeners = Object.create(null);
+const previewState = {
+  memory_mb: 6144,
+  custom_resolution: false,
+  resolution_width: 1280,
+  resolution_height: 720,
+  fullscreen: false,
+  launcher_version: "0.5.0",
+  data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
+};
 
-const $ = (id) => document.getElementById(id);
-const usernameInput = $('username');
-const buildSelect = $('build-select');
-const playButton = $('play-button');
-const playButtonLabel = $('play-button-label');
-const progressFill = $('progress-fill');
-const progressMessage = $('progress-message');
-const stageLabel = $('stage-label');
-const statusPill = $('status-pill');
-const activityLog = $('activity-log');
-const settingsPanel = $('settings-panel');
-const errorBox = $('error-box');
-const errorMessage = $('error-message');
-const errorDetailText = $('error-detail-text');
-const toast = $('toast');
+const previewBuilds = [
+  {
+    id: "main",
+    name: "Основная сборка",
+    description: "A-Project",
+    version: "1.0.0",
+    minecraft_version: "1.20.1",
+    forge_version: "47.4.29",
+    recommended: true
+  },
+  {
+    id: "technical",
+    name: "Техническая сборка",
+    description: "A-Project",
+    version: "1.0.0",
+    minecraft_version: "1.20.1",
+    forge_version: "47.4.29",
+    recommended: false
+  }
+];
 
-let busy = false;
-let toastTimeout;
-let builds = [];
-let selectedBuildId = '';
-let updateAvailable = false;
-let updateBytesDownloaded = 0;
+const previewMods = {
+  main: [
+    { name: "AppleSkin", filename: "appleskin-example.jar" },
+    { name: "Example Mod", filename: "example-mod.jar" },
+    { name: "JEI", filename: "jei-example.jar" }
+  ],
+  technical: [
+    { name: "Example Core", filename: "example-core.jar" },
+    { name: "Example Tools", filename: "example-tools.jar" }
+  ]
+};
+let previewBuildId = "main";
 
-function showToast(message, isError = false) {
-  toast.textContent = message;
-  toast.classList.toggle('error', isError);
-  toast.classList.add('show');
-  clearTimeout(toastTimeout);
-  toastTimeout = setTimeout(() => toast.classList.remove('show'), 3600);
+async function previewInvoke(command, args = {}) {
+  switch (command) {
+    case "load_settings":
+      return { ...previewState };
+    case "load_build_catalog":
+      return { builds: previewBuilds, selected_build_id: previewBuildId, source: "Предпросмотр" };
+    case "select_build":
+      previewBuildId = args.buildId;
+      return { builds: previewBuilds, selected_build_id: args.buildId };
+    case "get_build_mods":
+      return {
+        build: previewBuilds.find((item) => item.id === args.buildId) || previewBuilds[0],
+        mods: previewMods[args.buildId] || []
+      };
+    case "save_game_settings":
+      Object.assign(previewState, {
+        memory_mb: args.memoryMb,
+        custom_resolution: args.customResolution,
+        resolution_width: args.resolutionWidth,
+        resolution_height: args.resolutionHeight,
+        fullscreen: args.fullscreen
+      });
+      return { ...previewState };
+    case "get_launcher_status":
+      return false;
+    case "start_game":
+      setTimeout(() => {
+        previewListeners["launcher-progress"]?.({
+          payload: { stage: "java", message: "Предпросмотр подготовки Minecraft", percent: 35, status: "running" }
+        });
+        setTimeout(() => previewListeners["launcher-progress"]?.({
+          payload: { stage: "launched", message: "Демонстрация интерфейса. Игра не запускалась.", percent: 100, status: "success" }
+        }), 600);
+        setTimeout(() => previewListeners["launcher-progress"]?.({
+          payload: { stage: "game-exited", message: "Предпросмотр завершён", percent: 0, status: "success" }
+        }), 2100);
+      }, 400);
+      return null;
+    case "check_launcher_update":
+      return { configured: false, update: null };
+    case "install_launcher_update":
+      return null;
+    default:
+      throw new Error(`Команда ${command} доступна только в приложении.`);
+  }
 }
 
-function addLog(message, status = 'info') {
-  const row = document.createElement('div');
+const hasTauri = Boolean(window.__TAURI__?.core?.invoke);
+const invoke = hasTauri ? window.__TAURI__.core.invoke : previewInvoke;
+const listen = hasTauri
+  ? window.__TAURI__.event.listen
+  : async (eventName, handler) => {
+      previewListeners[eventName] = handler;
+      return () => { delete previewListeners[eventName]; };
+    };
+
+const $ = (id) => document.getElementById(id);
+const usernameInput = $("username");
+const buildSelect = $("build-select");
+const playButton = $("play-button");
+const activityLog = $("activity-log");
+
+let builds = [];
+let selectedBuildId = "";
+let modsCache = [];
+let busy = false;
+let updateAvailable = false;
+let downloadedUpdateBytes = 0;
+let toastTimer;
+
+function showToast(message, isError = false) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.classList.toggle("error", isError);
+  toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 3300);
+}
+
+function addLog(message, status = "info") {
+  const row = document.createElement("div");
   row.className = `log-entry ${status}`;
-  row.textContent = `${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}  ${message}`;
+  row.textContent = `${new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}  ${message}`;
   activityLog.prepend(row);
   while (activityLog.children.length > 60) activityLog.lastElementChild.remove();
+}
+
+function setPage(name) {
+  const pages = ["play", "mods", "settings"];
+  if (!pages.includes(name)) return;
+
+  for (const page of pages) {
+    $(`page-${page}`).hidden = page !== name;
+    const nav = $(`nav-${page}`);
+    nav.classList.toggle("active", page === name);
+    if (page === name) nav.setAttribute("aria-current", "page");
+    else nav.removeAttribute("aria-current");
+  }
+
+  $("refresh-builds").hidden = name !== "play";
+  $("refresh-mods").hidden = name !== "mods";
+  $("topbar-context").textContent = name === "play" ? "A-Project" : name === "mods" ? "Моды" : "Настройки";
+
+  if (name === "mods" && selectedBuildId) void loadMods(false);
 }
 
 function setBusy(value) {
@@ -45,156 +154,236 @@ function setBusy(value) {
   playButton.disabled = value || !selectedBuildId;
   usernameInput.disabled = value;
   buildSelect.disabled = value || builds.length === 0;
-  $('refresh-builds').disabled = value;
-  playButtonLabel.textContent = value ? 'Подготавливаем игру…' : 'Играть';
-  const icon = playButton.querySelector('.play-icon');
-  if (icon) icon.hidden = value;
-  statusPill.textContent = value ? 'ЗАПУСК' : 'ГОТОВ';
+  $("refresh-builds").disabled = value;
+  $("refresh-mods").disabled = value;
+  $("memory-range").disabled = value;
+  $("custom-resolution").disabled = value;
+  $("resolution-width").disabled = value;
+  $("resolution-height").disabled = value;
+  $("fullscreen").disabled = value;
+  $("save-settings").disabled = value;
+  $("check-updates").disabled = value;
+  $("install-update").disabled = value || !updateAvailable;
+  $("play-button-label").textContent = value ? "Подготовка…" : "Играть";
 }
 
-function setProgress(payload) {
-  if (typeof payload.percent === 'number') {
-    progressFill.style.width = `${Math.max(0, Math.min(100, payload.percent))}%`;
-  }
-  progressMessage.textContent = payload.message || '';
-  const stageNames = {
-    java: 'Подготовка Java', install: 'Установка Minecraft', forge: 'Установка Forge',
-    mods: 'Синхронизация сборки', sync: 'Синхронизация сборки', launch: 'Подготовка запуска',
-    launched: 'Minecraft запущен', 'game-exited': 'Игровая сессия завершена', error: 'Ошибка'
-  };
-  stageLabel.textContent = stageNames[payload.stage] || 'Выполняется';
-  if (payload.status === 'error') {
-    setBusy(false);
-    statusPill.textContent = 'ОШИБКА';
-    errorMessage.textContent = payload.message || 'Не удалось запустить игру.';
-    errorBox.hidden = false;
-    showToast('Не удалось запустить игру. Подробности доступны ниже.', true);
-    addLog(payload.message || 'Неизвестная ошибка', 'error');
-  } else {
-    if (payload.status === 'running') errorBox.hidden = true;
-    if (payload.status === 'success') {
-      statusPill.textContent = 'В ИГРЕ';
-      playButtonLabel.textContent = 'Minecraft запущен';
-      addLog(payload.message, 'success');
-    } else if (payload.stage === 'game-exited') {
-      setBusy(false);
-      statusPill.textContent = 'ГОТОВО';
-    } else if (payload.message) addLog(payload.message, 'info');
-  }
-}
-
-function renderSelectedBuild() {
+function renderBuild() {
   const build = builds.find((item) => item.id === selectedBuildId);
   if (!build) {
-    $('main-title').textContent = 'Выберите сборку';
-    $('main-subtitle').textContent = 'Каталог пока пуст';
-    $('build-description').textContent = 'Добавьте URL каталога в настройках или проверьте соединение.';
+    $("main-title").textContent = "Сборки недоступны";
+    $("main-subtitle").textContent = "";
+    $("build-description").textContent = "Проверь подключение и обнови список сборок.";
     playButton.disabled = true;
     return;
   }
-  $('main-title').textContent = build.name;
-  const details = [build.minecraft_version ? `Minecraft ${build.minecraft_version}` : '', build.forge_version ? `Forge ${build.forge_version}` : ''].filter(Boolean);
-  $('main-subtitle').textContent = details.join(' · ') || 'Серверная сборка';
-  const version = build.version ? ` · версия сборки ${build.version}` : '';
-  $('build-description').textContent = `${build.description || 'Серверная сборка'}${version}${build.recommended ? ' · Рекомендуемая' : ''}`;
-  playButton.disabled = busy || !selectedBuildId;
-}
 
-async function loadSettings() {
-  const settings = await invoke('load_settings');
-  $('catalog-url').value = settings.catalog_url || '';
-  $('updater-endpoint').value = settings.updater_endpoint || '';
-  $('settings-path').textContent = `Данные лаунчера: ${settings.data_directory}`;
-  $('launcher-version').textContent = `Версия ${settings.launcher_version} · Windows`;
-  if (!settings.updater_endpoint) $('updater-hint').textContent = 'Автообновление пока не настроено. Для релизной сборки нужны GitHub Releases и ключ подписи Tauri. Инструкция — в README.';
+  const details = [
+    build.minecraft_version ? `Minecraft ${build.minecraft_version}` : "",
+    build.forge_version ? `Forge ${build.forge_version}` : ""
+  ].filter(Boolean);
+
+  $("main-title").textContent = build.name;
+  $("main-subtitle").textContent = details.join(" · ");
+  $("build-description").textContent = build.description || "";
+  playButton.disabled = busy || !selectedBuildId;
+  if ($("page-mods").hidden === false) {
+    $("mods-build-context").textContent = `${build.name}${build.version ? ` · ${build.version}` : ""}`;
+  }
 }
 
 async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) {
-  const refreshButton = $('refresh-builds');
-  refreshButton.disabled = true;
-  refreshButton.textContent = 'Загрузка…';
+  const button = $("refresh-builds");
+  button.disabled = true;
+  button.querySelector("span").textContent = "Загрузка…";
+
   try {
-    const response = await invoke('load_build_catalog', { forceRefresh: forceRemote });
+    const response = await invoke("load_build_catalog", { forceRefresh: forceRemote });
     builds = response.builds || [];
-    selectedBuildId = response.selected_build_id || (builds[0] && builds[0].id) || '';
+    selectedBuildId = response.selected_build_id || builds[0]?.id || "";
     buildSelect.replaceChildren();
+
     for (const build of builds) {
-      const option = document.createElement('option');
+      const option = document.createElement("option");
       option.value = build.id;
       option.textContent = build.name;
       buildSelect.append(option);
     }
+
     buildSelect.value = selectedBuildId;
     buildSelect.disabled = busy || builds.length === 0;
-    renderSelectedBuild();
-    if (showMessage) {
-      const selected = builds.find((item) => item.id === selectedBuildId);
-      showToast(selected?.version ? `Каталог обновлён · версия ${selected.version}` : `Список сборок обновлён (${builds.length})`);
-    }
-    addLog(`Загружен каталог: ${response.source}. Сборок: ${builds.length}.`);
+    renderBuild();
+    addLog(`Каталог загружен. Сборок: ${builds.length}.`);
+    if (showMessage) showToast("Список сборок обновлён");
+
+    if (!$('page-mods').hidden) await loadMods(false);
     return true;
   } catch (error) {
-    // Do not wipe a valid in-memory catalog when a forced network refresh fails.
-    // More importantly, do not claim that a cached response is a fresh update.
     if (builds.length > 0 && forceRemote) {
-      buildSelect.disabled = busy;
-      renderSelectedBuild();
-      addLog(`Свежий каталог не получен; оставлена предыдущая версия. Причина: ${error}`, 'error');
-      if (showMessage) showToast('Не удалось обновить каталог. Оставлена предыдущая версия; подробности в журнале.', true);
+      renderBuild();
+      addLog(`Не удалось обновить каталог. ${error}`, "error");
+      if (showMessage) showToast("Не удалось обновить список. Оставлена предыдущая версия.", true);
     } else {
       builds = [];
-      selectedBuildId = '';
-      buildSelect.replaceChildren(new Option('Не удалось загрузить сборки', ''));
-      renderSelectedBuild();
-      addLog(`Не удалось загрузить каталог: ${error}`, 'error');
+      selectedBuildId = "";
+      buildSelect.replaceChildren(new Option("Сборки недоступны", ""));
+      renderBuild();
+      addLog(`Не удалось загрузить каталог. ${error}`, "error");
       if (showMessage) showToast(String(error), true);
     }
     return false;
   } finally {
-    refreshButton.disabled = false;
-    refreshButton.textContent = 'Обновить список';
+    button.disabled = busy;
+    button.querySelector("span").textContent = "Обновить сборки";
   }
 }
 
 async function chooseBuild() {
   const nextId = buildSelect.value;
   if (!nextId || nextId === selectedBuildId) return;
+
   try {
-    const response = await invoke('select_build', { buildId: nextId });
+    const response = await invoke("select_build", { buildId: nextId });
     selectedBuildId = response.selected_build_id;
     builds = response.builds || builds;
-    renderSelectedBuild();
-    addLog(`Выбрана сборка: ${buildSelect.selectedOptions[0]?.textContent || selectedBuildId}.`);
+    modsCache = [];
+    renderBuild();
+    if (!$('page-mods').hidden) await loadMods(false);
+    addLog(`Выбрана сборка ${nextId}.`);
   } catch (error) {
     buildSelect.value = selectedBuildId;
     showToast(String(error), true);
   }
 }
 
-async function saveSettings() {
-  const button = $('save-settings');
+function pluralMods(count) {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} мод`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} мода`;
+  return `${count} модов`;
+}
+
+function renderMods() {
+  const query = $("mod-search").value.trim().toLocaleLowerCase("ru-RU");
+  const list = $("mod-list");
+  const filtered = modsCache.filter((item) =>
+    `${item.name || ""} ${item.filename || ""}`.toLocaleLowerCase("ru-RU").includes(query)
+  );
+  list.replaceChildren();
+  $("mods-count").textContent = modsCache.length ? pluralMods(modsCache.length) : "";
+
+  for (const mod of filtered) {
+    const row = document.createElement("li");
+    row.className = "mod-row";
+
+    const name = document.createElement("span");
+    name.className = "mod-name";
+    name.textContent = mod.name || mod.filename || "Без названия";
+
+    const filename = document.createElement("span");
+    filename.className = "mod-file";
+    filename.textContent = mod.filename || "";
+
+    row.append(name, filename);
+    list.append(row);
+  }
+
+  if (modsCache.length === 0) {
+    $("mods-state").textContent = "В манифесте этой сборки нет файлов в mods/.";
+  } else if (filtered.length === 0) {
+    $("mods-state").textContent = "По этому запросу ничего не найдено.";
+  } else {
+    $("mods-state").textContent = `${pluralMods(modsCache.length)} в манифесте выбранной сборки`;
+  }
+}
+
+async function loadMods(showMessage = false) {
+  const button = $("refresh-mods");
   button.disabled = true;
-  button.textContent = 'Сохранение…';
+  button.querySelector("span").textContent = "Загрузка…";
+  $("mods-state").textContent = "Загружаем манифест сборки…";
+  $("mod-list").replaceChildren();
+  $("mods-count").textContent = "";
+
   try {
-    await invoke('save_settings', {
-      catalogUrl: $('catalog-url').value.trim(),
-      updaterEndpoint: $('updater-endpoint').value.trim()
-    });
-    const catalogLoaded = await loadBuildCatalog(false, true);
-    if (catalogLoaded) {
-      showToast('Настройки сохранены');
-      addLog('Настройки сохранены.', 'success');
-    } else {
-      showToast('Настройки сохранены, но свежий каталог получить не удалось. Подробности в журнале.', true);
-      addLog('Настройки сохранены; каталог пока не обновлён.', 'error');
+    if (!selectedBuildId) throw new Error("Сначала загрузи каталог сборок.");
+    const response = await invoke("get_build_mods", { buildId: selectedBuildId });
+    modsCache = Array.isArray(response.mods) ? response.mods : [];
+    const build = response.build;
+    if (build?.name) {
+      $("mods-build-context").textContent = `${build.name}${build.version ? ` · ${build.version}` : ""}`;
     }
-    settingsPanel.hidden = true;
+    renderMods();
+    if (showMessage) showToast("Список модов обновлён");
+    return true;
   } catch (error) {
-    showToast(String(error), true);
-    addLog(`Ошибка сохранения настроек: ${error}`, 'error');
+    modsCache = [];
+    $("mods-state").textContent = `Не удалось получить список модов. ${String(error)}`;
+    addLog(`Не удалось загрузить список модов. ${error}`, "error");
+    if (showMessage) showToast("Не удалось загрузить список модов", true);
+    return false;
   } finally {
-    button.disabled = false;
-    button.textContent = 'Сохранить';
+    button.disabled = busy;
+    button.querySelector("span").textContent = "Обновить список";
+  }
+}
+
+function renderMemoryValue() {
+  $("memory-value").textContent = `${$("memory-range").value} ГБ`;
+}
+
+function renderResolutionState() {
+  $("resolution-fields").hidden = !$("custom-resolution").checked;
+}
+
+async function loadSettings() {
+  const settings = await invoke("load_settings");
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.0"}`;
+  $("memory-range").value = Math.max(2, Math.min(12, Math.round((settings.memory_mb || 6144) / 1024)));
+  $("custom-resolution").checked = Boolean(settings.custom_resolution);
+  $("resolution-width").value = settings.resolution_width || 1280;
+  $("resolution-height").value = settings.resolution_height || 720;
+  $("fullscreen").checked = Boolean(settings.fullscreen);
+  if (settings.data_directory) $("settings-path").textContent = settings.data_directory;
+  renderMemoryValue();
+  renderResolutionState();
+}
+
+async function saveSettings() {
+  const button = $("save-settings");
+  const memoryMb = Number($("memory-range").value) * 1024;
+  const customResolution = $("custom-resolution").checked;
+  const resolutionWidth = Number($("resolution-width").value);
+  const resolutionHeight = Number($("resolution-height").value);
+
+  if (customResolution && (!Number.isInteger(resolutionWidth) || !Number.isInteger(resolutionHeight)
+      || resolutionWidth < 800 || resolutionWidth > 7680
+      || resolutionHeight < 600 || resolutionHeight > 4320)) {
+    showToast("Разрешение должно быть от 800×600 до 7680×4320.", true);
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = "Сохранение…";
+  try {
+    const settings = await invoke("save_game_settings", {
+      memoryMb,
+      customResolution,
+      resolutionWidth,
+      resolutionHeight,
+      fullscreen: $("fullscreen").checked
+    });
+    $("memory-range").value = Math.round((settings.memory_mb || memoryMb) / 1024);
+    renderMemoryValue();
+    button.textContent = "Сохранено";
+    showToast("Настройки Minecraft сохранены");
+    addLog("Настройки Minecraft сохранены.", "success");
+    setTimeout(() => { button.textContent = "Сохранить настройки"; }, 1400);
+  } catch (error) {
+    button.textContent = "Сохранить настройки";
+    showToast(String(error), true);
+  } finally {
+    button.disabled = busy;
   }
 }
 
@@ -202,133 +391,173 @@ async function startGame() {
   if (busy) return;
   const username = usernameInput.value.trim();
   if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
-    showToast('Введите ник от 3 до 16 символов.', true);
+    showToast("Ник должен содержать от 3 до 16 символов.", true);
     usernameInput.focus();
     return;
   }
   if (!selectedBuildId) {
-    showToast('Сначала выберите сборку.', true);
+    showToast("Сначала выбери сборку.", true);
     return;
   }
+
   try {
     setBusy(true);
-    errorBox.hidden = true;
-    errorDetailText.textContent = '';
-    progressFill.style.width = '1%';
-    progressMessage.textContent = 'Подготавливаем Minecraft…';
+    $("error-box").hidden = true;
+    $("error-message").textContent = "";
+    $("error-detail-text").textContent = "";
+    $("progress-track").hidden = false;
+    $("progress-fill").style.width = "1%";
+    $("progress-message").textContent = "Подготовка Minecraft…";
     addLog(`Запуск сборки ${selectedBuildId} под ником ${username}.`);
-    await invoke('start_game', { username, buildId: selectedBuildId });
-    localStorage.setItem('a-project-username', username);
+    await invoke("start_game", { username, buildId: selectedBuildId });
+    localStorage.setItem("a-project-username", username);
   } catch (error) {
     setBusy(false);
-    errorMessage.textContent = String(error);
-    errorBox.hidden = false;
+    $("error-message").textContent = String(error);
+    $("error-box").hidden = false;
     showToast(String(error), true);
-    addLog(`Не удалось начать запуск: ${error}`, 'error');
+    addLog(`Не удалось начать запуск. ${error}`, "error");
+  }
+}
+
+function handleProgress(payload) {
+  if (typeof payload.percent === "number") {
+    $("progress-track").hidden = false;
+    $("progress-fill").style.width = `${Math.max(0, Math.min(100, payload.percent))}%`;
+  }
+  $("progress-message").textContent = payload.message || "";
+
+  if (payload.status === "error") {
+    setBusy(false);
+    $("error-message").textContent = payload.message || "Не удалось запустить Minecraft.";
+    $("error-box").hidden = false;
+    showToast("Не удалось запустить Minecraft", true);
+    addLog(payload.message || "Ошибка запуска", "error");
+    return;
+  }
+
+  if (payload.stage === "game-exited") {
+    setBusy(false);
+    $("play-button-label").textContent = "Играть";
+    $("progress-message").textContent = "Игровая сессия завершена";
+    $("progress-fill").style.width = "0%";
+  } else if (payload.status === "success") {
+    $("play-button-label").textContent = "Minecraft запущен";
+    $("progress-fill").style.width = "100%";
+    addLog(payload.message || "Minecraft запущен.", "success");
+  } else if (payload.status === "running") {
+    $("error-box").hidden = true;
   }
 }
 
 async function checkLauncherUpdate(silent = false) {
+  const button = $("check-updates");
   updateAvailable = false;
-  const button = $('check-updates');
   button.disabled = true;
-  button.textContent = 'Проверяем…';
-  $('update-box').hidden = true;
+  button.textContent = "Проверка…";
+  $("update-box").hidden = true;
+  $("updater-status").textContent = "Проверяем наличие новой версии…";
+
   try {
-    const response = await invoke('check_launcher_update');
+    const response = await invoke("check_launcher_update");
     if (!response.configured) {
-      $('update-box').hidden = true;
-      if (!silent) showToast('Автообновление ещё не настроено.');
-      if (!silent) addLog('Автообновление отключено: не задан URL и/или публичный ключ.');
+      $("updater-status").textContent = "Автообновление не настроено в этой сборке.";
+      if (!silent) showToast("Автообновление недоступно в этой сборке.");
       return;
     }
-    const update = response.update;
-    if (!update) {
-      $('update-box').hidden = true;
-      if (!silent) showToast('Установлена последняя версия лаунчера.');
-      if (!silent) addLog('Обновлений лаунчера нет.');
+    if (!response.update) {
+      $("updater-status").textContent = "Установлена последняя версия.";
+      if (!silent) showToast("Обновлений нет.");
       return;
     }
+
     updateAvailable = true;
-    updateBytesDownloaded = 0;
-    $('update-title').textContent = `Доступна версия ${update.version}`;
-    $('update-notes').textContent = update.notes || 'Доступно обновление лаунчера.';
-    $('update-box').hidden = false;
-    if (!silent) showToast(`Найдена версия ${update.version}`);
-    addLog(`Доступна версия лаунчера ${update.version}.`);
+    $("install-update").disabled = busy;
+    downloadedUpdateBytes = 0;
+    $("update-title").textContent = `Доступна версия ${response.update.version}`;
+    $("update-notes").textContent = response.update.notes || "";
+    $("update-box").hidden = false;
+    $("updater-status").textContent = `Текущая версия ${response.update.current_version || ""}`.trim();
+    if (!silent) showToast(`Доступна версия ${response.update.version}`);
+    addLog(`Доступно обновление лаунчера ${response.update.version}.`);
   } catch (error) {
+    $("updater-status").textContent = "Не удалось проверить обновления.";
     if (!silent) showToast(String(error), true);
-    addLog(`Проверка обновлений: ${error}`, 'error');
+    addLog(`Ошибка проверки обновлений. ${error}`, "error");
   } finally {
-    button.disabled = false;
-    button.textContent = 'Проверить обновления';
+    button.disabled = busy;
+    button.textContent = "Проверить";
   }
 }
 
 async function installLauncherUpdate() {
   if (!updateAvailable) return;
-  const button = $('install-update');
+  const button = $("install-update");
   button.disabled = true;
-  button.textContent = 'Установка…';
+  button.textContent = "Установка…";
   try {
-    await invoke('install_launcher_update');
+    await invoke("install_launcher_update");
   } catch (error) {
     button.disabled = false;
-    button.textContent = 'Обновить';
+    button.textContent = "Установить";
     showToast(String(error), true);
-    addLog(`Не удалось установить обновление: ${error}`, 'error');
-  }
-}
-
-function toggleSettings() {
-  settingsPanel.hidden = !settingsPanel.hidden;
-  if (!settingsPanel.hidden) {
-    settingsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    $('catalog-url').focus();
+    addLog(`Не удалось установить обновление. ${error}`, "error");
   }
 }
 
 async function init() {
-  const savedUsername = localStorage.getItem('a-project-username');
+  if (!hasTauri) $("preview-indicator").hidden = false;
+
+  const savedUsername = localStorage.getItem("a-project-username") || "";
   if (savedUsername) usernameInput.value = savedUsername;
-  await listen('launcher-progress', (event) => setProgress(event.payload));
-  await listen('launcher-error-details', (event) => {
-    errorDetailText.textContent = event.payload || 'Дополнительная информация отсутствует.';
+
+  await listen("launcher-progress", (event) => handleProgress(event.payload));
+  await listen("launcher-error-details", (event) => {
+    $("error-detail-text").textContent = event.payload || "Дополнительная информация отсутствует.";
   });
-  await listen('launcher-update-progress', (event) => {
+  await listen("launcher-update-progress", (event) => {
     const data = event.payload || {};
-    updateBytesDownloaded += Number(data.chunk_length || 0);
+    downloadedUpdateBytes += Number(data.chunk_length || 0);
     if (data.content_length) {
-      const percent = Math.min(100, Math.round((updateBytesDownloaded / data.content_length) * 100));
-      $('update-title').textContent = `Загрузка обновления… ${percent}%`;
+      const percent = Math.min(100, Math.round(downloadedUpdateBytes / data.content_length * 100));
+      $("update-title").textContent = `Загрузка обновления… ${percent}%`;
     }
   });
+
   try {
     await loadSettings();
     await loadBuildCatalog(false);
   } catch (error) {
-    addLog(`Ошибка инициализации: ${error}`, 'error');
-  }
-  try {
-    if (await invoke('get_launcher_status')) setBusy(true);
-  } catch (error) {
-    console.warn('Could not read launcher status', error);
+    addLog(`Ошибка инициализации. ${error}`, "error");
   }
 
-  playButton.addEventListener('click', startGame);
-  usernameInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') startGame(); });
-  buildSelect.addEventListener('change', chooseBuild);
-  $('refresh-builds').addEventListener('click', () => loadBuildCatalog(true));
-  $('settings-button').addEventListener('click', toggleSettings);
-  $('close-settings').addEventListener('click', () => { settingsPanel.hidden = true; });
-  $('save-settings').addEventListener('click', saveSettings);
-  $('check-updates').addEventListener('click', () => checkLauncherUpdate(false));
-  $('install-update').addEventListener('click', installLauncherUpdate);
-  $('clear-log').addEventListener('click', () => {
+  try {
+    if (await invoke("get_launcher_status")) setBusy(true);
+  } catch (error) {
+    console.warn("Could not read launcher status", error);
+  }
+
+  $("nav-play").addEventListener("click", () => setPage("play"));
+  $("nav-mods").addEventListener("click", () => setPage("mods"));
+  $("nav-settings").addEventListener("click", () => setPage("settings"));
+  $("mods-button").addEventListener("click", () => setPage("mods"));
+  $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
+  $("refresh-mods").addEventListener("click", () => loadMods(true));
+  buildSelect.addEventListener("change", chooseBuild);
+  playButton.addEventListener("click", startGame);
+  usernameInput.addEventListener("keydown", (event) => { if (event.key === "Enter") startGame(); });
+  $("mod-search").addEventListener("input", renderMods);
+  $("memory-range").addEventListener("input", renderMemoryValue);
+  $("custom-resolution").addEventListener("change", renderResolutionState);
+  $("save-settings").addEventListener("click", saveSettings);
+  $("check-updates").addEventListener("click", () => checkLauncherUpdate(false));
+  $("install-update").addEventListener("click", installLauncherUpdate);
+  $("clear-log").addEventListener("click", () => {
     activityLog.replaceChildren();
-    addLog('Журнал очищен.');
+    addLog("Журнал очищен.");
   });
-  // When the feed and signing key are configured, check silently at startup.
+
+  setPage("play");
   void checkLauncherUpdate(true);
 }
 

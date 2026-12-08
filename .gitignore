@@ -1,10 +1,61 @@
+
+# Rust build artifacts
 /target/
-*.log
+**/target/
+
+# Tauri generated files
+/gen/schemas/
+
+# Build and distribution output
 /dist/
+/release/
+/artifacts/
+
+# Temporary UI previews
+/preview/
+/previews/
+/A-Project-UI-refresh-preview/
+/A-Project-Launcher-design-v2-brand-refresh/
+
+# One-off patch and design automation scripts
+/Apply-*.ps1
+/Lock-*.ps1
+/A-Project-Launcher-*.ps1
+
+# Patch files
+*.patch
+*.diff
+
+# Archives and temporary packages
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.temp
+
+# Local configuration and secrets
 .env
+.env.*
+!.env.example
 *.key
 *.key.pub
 *.private
 *.seed
 distribution-private.key
 distribution-public.key
+
+# Local launcher configuration
+config.json
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

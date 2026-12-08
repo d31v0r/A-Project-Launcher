@@ -65,12 +65,15 @@ The launcher creates its data directory under:
 %LOCALAPPDATA%\A-Project Launcher\
 ```
 
-The main UI has a build selector, username field and Play button. The default catalog and updater URLs are intentionally empty. Configure the catalog URL in Settings or set a publisher-owned default in `src/launcher.rs`. The updater remains disabled until its public key and release endpoint are configured by the publisher. The gear/settings screen can override the two URLs for testing:
+The player interface contains the build selector, offline player name and Play button. Distribution and updater endpoints are publisher-controlled: the catalog URL is compiled into the launcher, while the updater endpoint is embedded by GitHub Actions. Neither address is editable in the player interface or read from legacy URL fields in `config.json`.
 
-- **Build catalog URL** — HTTPS URL to `catalog/index.json` in your distribution repository. Leave it empty to use the local fallback profile (`main`) and legacy `mod_manifest_url` from an old `config.json`.
-- **Launcher update URL** — HTTPS URL to the `latest.json` asset uploaded by the Tauri GitHub release workflow. The app updater remains disabled until its public signing key is configured in `src/main.rs` and `tauri.conf.json`.
+The Minecraft settings screen exposes the options that affect game startup:
 
-The selected build ID is saved in `config.json` and restored at next launch.
+- **Memory** — choose 2–12 GB in 1 GB steps. The launcher passes the selected maximum heap size to Java.
+- **Window resolution** — optionally set a custom width and height. When disabled, Minecraft uses its normal window size.
+- **Fullscreen** — start Minecraft in fullscreen mode.
+
+The selected build ID and Minecraft settings are saved in `config.json` and restored at next launch.
 
 ## Distribution repository layout
 

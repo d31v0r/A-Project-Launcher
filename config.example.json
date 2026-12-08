@@ -1,7 +1,9 @@
 {
   "forge_version": "47.4.29",
-  "mod_manifest_url": "",
-  "catalog_url": "",
   "selected_build_id": "main",
-  "updater_endpoint": ""
+  "memory_mb": 6144,
+  "custom_resolution": false,
+  "resolution_width": 1280,
+  "resolution_height": 720,
+  "fullscreen": false
 }

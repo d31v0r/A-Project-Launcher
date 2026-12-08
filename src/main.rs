@@ -49,11 +49,21 @@ fn load_settings() -> Result<launcher::SettingsData, String> {
 }
 
 #[tauri::command]
-fn save_settings(
-    catalog_url: String,
-    updater_endpoint: String,
+fn save_game_settings(
+    memory_mb: u32,
+    custom_resolution: bool,
+    resolution_width: u32,
+    resolution_height: u32,
+    fullscreen: bool,
 ) -> Result<launcher::SettingsData, String> {
-    launcher::update_settings(&catalog_url, &updater_endpoint).map_err(|error| format!("{error:#}"))
+    launcher::update_game_settings(
+        memory_mb,
+        custom_resolution,
+        resolution_width,
+        resolution_height,
+        fullscreen,
+    )
+    .map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
@@ -66,6 +76,10 @@ fn select_build(build_id: String) -> Result<launcher::BuildCatalogResponse, Stri
     launcher::select_build(&build_id).map_err(|error| format!("{error:#}"))
 }
 
+#[tauri::command]
+fn get_build_mods(build_id: String) -> Result<launcher::BuildModsResponse, String> {
+    launcher::get_build_mods(&build_id).map_err(|error| format!("{error:#}"))
+}
 #[tauri::command]
 fn get_launcher_status(state: State<'_, LauncherState>) -> bool {
     state.busy.load(Ordering::SeqCst)
@@ -198,9 +212,10 @@ fn main() {
         .manage(PendingUpdateState::default())
         .invoke_handler(tauri::generate_handler![
             load_settings,
-            save_settings,
+            save_game_settings,
             load_build_catalog,
             select_build,
+            get_build_mods,
             get_launcher_status,
             start_game,
             check_launcher_update,

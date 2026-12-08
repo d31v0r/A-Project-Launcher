@@ -24,7 +24,8 @@ use zip::ZipArchive;
 const APP_NAME: &str = "A-Project Launcher";
 const DEFAULT_MINECRAFT_VERSION: &str = "1.20.1";
 const DEFAULT_FORGE_VERSION: &str = "47.4.29";
-const DEFAULT_CATALOG_URL: &str = "";
+const DEFAULT_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/catalog/index.json";
 // Public Ed25519 key used to verify the exact bytes of the catalog and build manifests.
 // This key is public and is embedded from the GitHub Actions repository variable.
 const DISTRIBUTION_PUBLIC_KEY_HEX: &str = match option_env!("APROJECT_DISTRIBUTION_PUBLIC_KEY") {
@@ -44,34 +45,37 @@ const ADOPTIUM_JRE_URL_TEMPLATE: &str = "https://api.adoptium.net/v3/binary/late
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct LauncherConfig {
-    // Legacy values are kept to support users upgrading from 0.3.x.
+    // Publisher-controlled endpoints are deliberately not persisted in user config.
     forge_version: String,
-    mod_manifest_url: String,
-    catalog_url: String,
     selected_build_id: String,
-    updater_endpoint: String,
+    memory_mb: u32,
+    custom_resolution: bool,
+    resolution_width: u32,
+    resolution_height: u32,
+    fullscreen: bool,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             forge_version: DEFAULT_FORGE_VERSION.to_string(),
-            mod_manifest_url: String::new(),
-            catalog_url: DEFAULT_CATALOG_URL.to_string(),
             selected_build_id: "main".to_string(),
-            // Keep the persisted user setting empty by default. updater_endpoint()
-            // falls back to DEFAULT_UPDATER_ENDPOINT embedded into release builds.
-            updater_endpoint: String::new(),
+            memory_mb: 6144,
+            custom_resolution: false,
+            resolution_width: 1280,
+            resolution_height: 720,
+            fullscreen: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsData {
-    pub catalog_url: String,
-    pub selected_build_id: String,
-    pub updater_endpoint: String,
-    pub data_directory: String,
+    pub memory_mb: u32,
+    pub custom_resolution: bool,
+    pub resolution_width: u32,
+    pub resolution_height: u32,
+    pub fullscreen: bool,
     pub launcher_version: String,
 }
 
@@ -93,6 +97,17 @@ pub struct BuildSummary {
     pub recommended: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ModFileSummary {
+    pub name: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildModsResponse {
+    pub build: BuildSummary,
+    pub mods: Vec<ModFileSummary>,
+}
 #[derive(Debug, Clone, Serialize)]
 struct ProgressPayload {
     stage: String,
@@ -218,19 +233,6 @@ struct ManagedFilesState {
     files: Vec<ManagedFileEntry>,
 }
 
-#[derive(Debug, Deserialize)]
-struct LegacyModManifest {
-    #[serde(default)]
-    files: Vec<LegacyModFile>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyModFile {
-    file: String,
-    url: String,
-    sha256: String,
-}
-
 struct AppPaths {
     root: PathBuf,
     config: PathBuf,
@@ -251,59 +253,53 @@ pub fn get_settings() -> Result<SettingsData> {
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let config = load_or_create_config(&paths.config)?;
-    Ok(settings_data(&config, &paths))
+    Ok(settings_data(&config))
 }
 
-pub fn update_settings(catalog_url: &str, updater_endpoint: &str) -> Result<SettingsData> {
-    let catalog_url = catalog_url.trim();
-    let updater_endpoint = updater_endpoint.trim();
-    validate_optional_https(catalog_url, "Ссылка на каталог сборок")?;
-    validate_optional_https(updater_endpoint, "Ссылка обновлений лаунчера")?;
+pub fn update_game_settings(
+    memory_mb: u32,
+    custom_resolution: bool,
+    resolution_width: u32,
+    resolution_height: u32,
+    fullscreen: bool,
+) -> Result<SettingsData> {
+    if !(2048..=12288).contains(&memory_mb) || memory_mb % 1024 != 0 {
+        bail!("Выделенная память должна быть от 2 до 12 ГБ с шагом 1 ГБ.");
+    }
+    if custom_resolution
+        && (!(800..=7680).contains(&resolution_width) || !(600..=4320).contains(&resolution_height))
+    {
+        bail!("Разрешение должно находиться в диапазоне от 800×600 до 7680×4320.");
+    }
 
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let mut config = load_or_create_config(&paths.config)?;
-    config.catalog_url = catalog_url.to_string();
-    config.updater_endpoint = updater_endpoint.to_string();
+    config.memory_mb = memory_mb;
+    config.custom_resolution = custom_resolution;
+    config.resolution_width = resolution_width;
+    config.resolution_height = resolution_height;
+    config.fullscreen = fullscreen;
     write_json_atomic(&paths.config, &config)?;
-    Ok(settings_data(&config, &paths))
+    Ok(settings_data(&config))
 }
 
 pub fn updater_endpoint() -> Result<String> {
-    let paths = app_paths()?;
-    let config = load_or_create_config(&paths.config)?;
-    let endpoint = if config.updater_endpoint.trim().is_empty() {
-        DEFAULT_UPDATER_ENDPOINT
-    } else {
-        config.updater_endpoint.as_str()
-    };
+    let endpoint = DEFAULT_UPDATER_ENDPOINT.trim();
     if is_placeholder_url(endpoint) {
         return Ok(String::new());
     }
+    validate_https_url(endpoint, "Ссылка обновлений лаунчера")?;
     Ok(endpoint.to_string())
 }
 
-fn settings_data(config: &LauncherConfig, paths: &AppPaths) -> SettingsData {
+fn settings_data(config: &LauncherConfig) -> SettingsData {
     SettingsData {
-        catalog_url: if is_placeholder_url(&config.catalog_url) {
-            String::new()
-        } else {
-            config.catalog_url.clone()
-        },
-        selected_build_id: config.selected_build_id.clone(),
-        updater_endpoint: {
-            let endpoint = if config.updater_endpoint.trim().is_empty() {
-                DEFAULT_UPDATER_ENDPOINT
-            } else {
-                config.updater_endpoint.as_str()
-            };
-            if is_placeholder_url(endpoint) {
-                String::new()
-            } else {
-                endpoint.to_string()
-            }
-        },
-        data_directory: paths.root.display().to_string(),
+        memory_mb: config.memory_mb,
+        custom_resolution: config.custom_resolution,
+        resolution_width: config.resolution_width,
+        resolution_height: config.resolution_height,
+        fullscreen: config.fullscreen,
         launcher_version: env!("CARGO_PKG_VERSION").to_string(),
     }
 }
@@ -375,6 +371,63 @@ pub fn select_build(build_id: &str) -> Result<BuildCatalogResponse> {
     })
 }
 
+fn display_mod_name(filename: &str) -> String {
+    let stem = filename
+        .rsplit_once('.')
+        .filter(|(_, extension)| extension.eq_ignore_ascii_case("jar"))
+        .map(|(name, _)| name)
+        .unwrap_or(filename);
+    stem.replace('_', " ").replace('-', " ")
+}
+
+pub fn get_build_mods(build_id: &str) -> Result<BuildModsResponse> {
+    let build_id = build_id.trim();
+    validate_build_id(build_id)?;
+
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root).context("Could not create the launcher data directory")?;
+    let config = load_or_create_config(&paths.config)?;
+    let (catalog, _) = load_catalog(&paths, &config, true)?;
+    validate_catalog(&catalog)?;
+    let entry = catalog
+        .builds
+        .iter()
+        .find(|entry| entry.id == build_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("Build {build_id} was not found in the catalog"))?;
+
+    // The existing loader verifies the detached Ed25519 signature before returning
+    // the manifest. The UI receives only the declared mod filenames, never file URLs.
+    let manifest = load_build_manifest(&paths, &config, &entry)?;
+    validate_build_manifest(&entry, &manifest)?;
+
+    let mut mods: Vec<ModFileSummary> = manifest
+        .files
+        .iter()
+        .filter_map(|file| {
+            let normalized = file.path.replace('\\', "/");
+            let lower = normalized.to_ascii_lowercase();
+            if !lower.starts_with("mods/") || !lower.ends_with(".jar") {
+                return None;
+            }
+            let filename = normalized.rsplit('/').next()?.to_string();
+            Some(ModFileSummary {
+                name: display_mod_name(&filename),
+                filename,
+            })
+        })
+        .collect();
+    mods.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+
+    Ok(BuildModsResponse {
+        build: summarize_build(&entry, &config),
+        mods,
+    })
+}
 pub fn run_launch_pipeline(
     username: String,
     requested_build_id: String,
@@ -559,17 +612,34 @@ pub fn run_launch_pipeline(
     sync_manifest_files(&manifest.files, &instance, &app)?;
 
     emit_progress(&app, "launch", "Подготавливаем запуск игры…", 96, "running");
-    let launch = launcher
+    let mut launch = launcher
         .build_launch_command_from_version(
             &version,
             LaunchOptions {
                 account: Account::offline(&username),
                 java_executable: Some(java_exe),
                 game_directory: Some(instance.game.clone()),
+                custom_resolution: if config.custom_resolution {
+                    Some((config.resolution_width, config.resolution_height))
+                } else {
+                    None
+                },
                 ..Default::default()
             },
         )
         .context("Не удалось подготовить команду запуска Minecraft")?;
+
+    // Add JVM memory limits before the main class and Minecraft arguments.
+    launch.args.insert(0, format!("-Xmx{}M", config.memory_mb));
+    launch.args.insert(0, "-Xms1024M".to_string());
+    if config.fullscreen
+        && !launch
+            .args
+            .iter()
+            .any(|argument| argument == "--fullscreen")
+    {
+        launch.args.push("--fullscreen".to_string());
+    }
 
     let child = Command::new(&launch.executable)
         .args(&launch.args)
@@ -625,7 +695,7 @@ fn load_catalog(
     config: &LauncherConfig,
     allow_cache_fallback: bool,
 ) -> Result<(BuildCatalog, String)> {
-    if is_placeholder_url(&config.catalog_url) {
+    if is_placeholder_url(DEFAULT_CATALOG_URL) {
         let default = BuildEntry {
             id: "main".to_string(),
             name: "Основная сборка".to_string(),
@@ -645,15 +715,15 @@ fn load_catalog(
         ));
     }
 
-    validate_https_url(&config.catalog_url, "Каталог сборок")?;
+    validate_https_url(DEFAULT_CATALOG_URL, "Каталог сборок")?;
     let cache_path = paths.cache.join("catalog-cache.json");
     let client = http_client()?;
     let remote_result =
-        fetch_signed_json::<BuildCatalog>(&client, &config.catalog_url, "каталог сборок").and_then(
+        fetch_signed_json::<BuildCatalog>(&client, DEFAULT_CATALOG_URL, "каталог сборок").and_then(
             |(catalog, raw_json, signature_hex)| {
                 validate_remote_catalog(&catalog)?;
                 let cache = CatalogCache {
-                    source_url: config.catalog_url.clone(),
+                    source_url: DEFAULT_CATALOG_URL.to_string(),
                     raw_json,
                     signature_hex,
                 };
@@ -670,7 +740,7 @@ fn load_catalog(
             // as a successful refresh: surface the network/HTTP/JSON error instead.
             if allow_cache_fallback && cache_path.is_file() {
                 if let Ok(cache) = read_json::<CatalogCache>(&cache_path) {
-                    if cache.source_url == config.catalog_url {
+                    if cache.source_url == DEFAULT_CATALOG_URL {
                         let cached_catalog = parse_verified_json::<BuildCatalog>(
                             &cache.raw_json,
                             &cache.signature_hex,
@@ -699,41 +769,10 @@ fn load_build_manifest(
     entry: &BuildEntry,
 ) -> Result<BuildManifest> {
     if entry.manifest_url.trim().is_empty() {
-        let mut files = Vec::new();
-        if !config.mod_manifest_url.trim().is_empty() {
-            validate_https_url(&config.mod_manifest_url, "Манифест модов")?;
-            let (legacy, _raw_json, _signature_hex): (LegacyModManifest, String, String) =
-                fetch_signed_json(
-                    &http_client()?,
-                    &config.mod_manifest_url,
-                    "старый манифест модов",
-                )
-                .context("Не удалось загрузить или проверить подпись старого манифеста модов")?;
-            for old in legacy.files {
-                validate_mod_filename(&old.file)?;
-                files.push(ManagedFile {
-                    path: format!("mods/{}", old.file),
-                    url: old.url,
-                    sha256: old.sha256,
-                });
-            }
-        }
-        return Ok(BuildManifest {
-            id: entry.id.clone(),
-            name: entry.name.clone(),
-            version: entry.version.clone().if_empty("1.0.0"),
-            minecraft_version: entry
-                .minecraft_version
-                .clone()
-                .if_empty(DEFAULT_MINECRAFT_VERSION),
-            loader: LoaderManifest {
-                kind: "forge".to_string(),
-                version: entry.forge_version.clone().if_empty(&config.forge_version),
-            },
-            java_major: 17,
-            files,
-            ..Default::default()
-        });
+        bail!(
+            "Для сборки {} не задан манифест. Обратитесь к администратору A-Project.",
+            entry.id
+        );
     }
 
     validate_https_url(&entry.manifest_url, "Манифест сборки")?;
@@ -946,13 +985,6 @@ fn validate_version_component(value: &str, label: &str) -> Result<()> {
 
 fn is_placeholder_url(value: &str) -> bool {
     value.trim().is_empty() || value.contains("OWNER/") || value.contains("REPLACE_")
-}
-
-fn validate_optional_https(value: &str, label: &str) -> Result<()> {
-    if !value.is_empty() {
-        validate_https_url(value, label)?;
-    }
-    Ok(())
 }
 
 fn validate_https_url(value: &str, label: &str) -> Result<()> {
@@ -1581,23 +1613,6 @@ fn backup_local_file(instance_root: &Path, source: &Path, relative: &Path) -> Re
     Ok(())
 }
 
-fn validate_mod_filename(name: &str) -> Result<()> {
-    let path = Path::new(name);
-    let is_single_component = path.components().count() == 1
-        && matches!(path.components().next(), Some(Component::Normal(_)));
-    let safe_chars = name
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
-    if !is_single_component
-        || !safe_chars
-        || !name.to_ascii_lowercase().ends_with(".jar")
-        || name == ".jar"
-    {
-        bail!("Недопустимое имя файла мода: {name}");
-    }
-    Ok(())
-}
-
 fn monitor_game_process(mut child: Child, app: AppHandle, busy: Arc<AtomicBool>) {
     thread::spawn(move || {
         let result = child.wait();
@@ -1658,22 +1673,15 @@ fn load_or_create_config(path: &Path) -> Result<LauncherConfig> {
     if path.exists() {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Не удалось прочитать {}", path.display()))?;
-        let mut config: LauncherConfig = serde_json::from_str(&content)
+        let raw_config: serde_json::Value = serde_json::from_str(&content)
             .with_context(|| format!("Некорректный JSON в {}", path.display()))?;
-        let mut migrated = false;
-        // If a previous test build persisted the OWNER placeholders, replace
-        // them automatically when the maintainer configures real defaults.
-        if config.catalog_url.contains("OWNER/") && !DEFAULT_CATALOG_URL.contains("OWNER/") {
-            config.catalog_url = DEFAULT_CATALOG_URL.to_string();
-            migrated = true;
-        }
-        if config.updater_endpoint.contains("OWNER/")
-            && !DEFAULT_UPDATER_ENDPOINT.contains("OWNER/")
-        {
-            config.updater_endpoint = DEFAULT_UPDATER_ENDPOINT.to_string();
-            migrated = true;
-        }
-        if migrated {
+        let has_legacy_urls = ["catalog_url", "updater_endpoint", "mod_manifest_url"]
+            .iter()
+            .any(|key| raw_config.get(*key).is_some());
+        let config: LauncherConfig = serde_json::from_value(raw_config)
+            .with_context(|| format!("Некорректный JSON в {}", path.display()))?;
+        if has_legacy_urls {
+            // Remove obsolete, user-editable endpoint fields from existing config files.
             write_json_atomic(path, &config)?;
         }
         return Ok(config);
@@ -2143,10 +2151,13 @@ mod tests {
     }
 
     #[test]
-    fn default_config_does_not_contain_dummy_distribution_urls() {
+    fn default_config_has_safe_minecraft_settings() {
         let config = LauncherConfig::default();
-        assert!(config.catalog_url.is_empty());
-        assert!(config.updater_endpoint.is_empty());
+        assert_eq!(config.memory_mb, 6144);
+        assert!(!config.custom_resolution);
+        assert_eq!(config.resolution_width, 1280);
+        assert_eq!(config.resolution_height, 720);
+        assert!(!config.fullscreen);
     }
 
     #[test]
@@ -2331,5 +2342,14 @@ mod tests {
         );
         assert_eq!(fs::read(&standard).unwrap().as_slice(), original);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mod_display_name_formats_filename() {
+        assert_eq!(
+            super::display_mod_name("AppleSkin-forge_1.20.1.jar"),
+            "AppleSkin forge 1.20.1"
+        );
+        assert_eq!(super::display_mod_name("example_mod.JAR"), "example mod");
     }
 }
