@@ -6,8 +6,8 @@ use reqwest::blocking::Client;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, Cursor, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{
@@ -1335,6 +1335,25 @@ fn ensure_launcher_profiles(minecraft_dir: &Path) -> Result<PathBuf> {
     Ok(regular)
 }
 
+fn validate_forge_installer_archive(path: &Path) -> Result<()> {
+    let file = File::open(path)?;
+    let mut archive = ZipArchive::new(file)
+        .context("Файл Forge installer не является корректным ZIP/JAR архивом")?;
+    archive
+        .by_name("install_profile.json")
+        .context("В архиве Forge отсутствует install_profile.json")?;
+    Ok(())
+}
+
+fn validate_forge_installer_bytes(bytes: &[u8]) -> Result<()> {
+    let cursor = Cursor::new(bytes);
+    let mut archive = ZipArchive::new(cursor)
+        .context("Файл Forge installer не является корректным ZIP/JAR архивом")?;
+    archive
+        .by_name("install_profile.json")
+        .context("В архиве Forge отсутствует install_profile.json")?;
+    Ok(())
+}
 fn ensure_forge_installer(
     minecraft_dir: &Path,
     forge_maven_version: &str,
@@ -1344,15 +1363,8 @@ fn ensure_forge_installer(
     fs::create_dir_all(&installer_dir).context("Не удалось создать папку для установщика Forge")?;
     let filename = format!("forge-{forge_maven_version}-installer.jar");
     let installer_path = installer_dir.join(&filename);
-    if installer_path.is_file() {
-        let valid_archive = File::open(&installer_path)
-            .ok()
-            .and_then(|file| ZipArchive::new(file).ok())
-            .is_some();
-        if valid_archive {
-            return Ok(installer_path);
-        }
-        let _ = fs::remove_file(&installer_path);
+    if installer_path.is_file() && validate_forge_installer_archive(&installer_path).is_ok() {
+        return Ok(installer_path);
     }
 
     let url = format!(
@@ -1361,22 +1373,10 @@ fn ensure_forge_installer(
     emit_progress(app, "forge", "Скачиваем установщик Forge…", 64, "running");
     let client = http_client()?;
     let bytes = download_bytes_limited(&client, &url, MAX_DOWNLOAD_BYTES, "Forge installer")?;
-    let temporary_path = installer_path.with_extension("jar.download");
-    fs::write(&temporary_path, &bytes)
-        .context("Не удалось сохранить загруженный Forge installer")?;
-    let valid_archive = File::open(&temporary_path)
-        .ok()
-        .and_then(|file| ZipArchive::new(file).ok())
-        .is_some();
-    if !valid_archive {
-        let _ = fs::remove_file(&temporary_path);
-        bail!("Forge Maven вернул файл, который не является корректным JAR/ZIP архивом.");
-    }
-    if installer_path.exists() {
-        fs::remove_file(&installer_path)?;
-    }
-    fs::rename(&temporary_path, &installer_path)
-        .context("Не удалось переместить Forge installer в папку установки")?;
+    validate_forge_installer_bytes(&bytes)
+        .context("Forge Maven вернул архив без обязательного install_profile.json")?;
+    atomic_write(&installer_path, &bytes)
+        .context("Не удалось безопасно сохранить установщик Forge")?;
     Ok(installer_path)
 }
 
@@ -1502,12 +1502,22 @@ fn sync_manifest_files(
         });
     }
 
-    let old_state = if instance.managed_files.is_file() {
-        read_json::<ManagedFilesState>(&instance.managed_files)
-            .context("Файл состояния управляемых файлов повреждён")?
-    } else {
-        ManagedFilesState::default()
-    };
+    // A damaged local state file must not make recovery impossible. Quarantine it
+    // and continue with an empty state: unknown existing files are treated as
+    // unmanaged and backed up before replacement; obsolete files are not deleted.
+    let (old_state, quarantined_state) = load_managed_files_state(&instance.managed_files)?;
+    if let Some(quarantined_path) = quarantined_state {
+        emit_progress(
+            app,
+            "recovery",
+            &format!(
+                "Файл состояния повреждён. Исходная копия сохранена: {}. Продолжаем безопасную синхронизацию.",
+                quarantined_path.display()
+            ),
+            80,
+            "running",
+        );
+    }
     let old_map: BTreeMap<String, String> = old_state
         .files
         .into_iter()
@@ -1692,12 +1702,26 @@ fn load_or_create_config(path: &Path) -> Result<LauncherConfig> {
 }
 
 fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> {
-    if java_root.exists() {
-        if let Some(java) = find_java_exe(java_root) {
-            emit_progress(app, "java", &format!("Найдена Java {major}"), 12, "running");
+    if let Some(java) = find_java_exe(java_root) {
+        if verify_java_runtime(&java, major).is_ok() {
+            emit_progress(
+                app,
+                "java",
+                &format!("Найдена и проверена Java {major}"),
+                12,
+                "running",
+            );
             return Ok(java);
         }
+        emit_progress(
+            app,
+            "recovery",
+            &format!("Обнаружена повреждённая Java {major}. Подготавливаем чистую установку…"),
+            5,
+            "running",
+        );
     }
+
     emit_progress(
         app,
         "java",
@@ -1705,42 +1729,163 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
         6,
         "running",
     );
-    fs::create_dir_all(java_root)?;
     let url = ADOPTIUM_JRE_URL_TEMPLATE.replace("{major}", &major.to_string());
     let client = http_client()?;
     let archive_bytes = download_bytes_limited(&client, &url, MAX_DOWNLOAD_BYTES, "архив Java")?;
-    emit_progress(
-        app,
-        "java",
-        &format!("Распаковываем Java {major}…"),
-        10,
-        "running",
-    );
-    let cursor = Cursor::new(archive_bytes);
+
+    let parent = java_root
+        .parent()
+        .ok_or_else(|| anyhow!("У папки Java отсутствует родительский каталог"))?;
+    fs::create_dir_all(parent)?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staging = parent.join(format!(".runtime-java{major}.staging-{stamp}"));
+    let backup = parent.join(format!(".runtime-java{major}.backup-{stamp}"));
+
+    let install_result = (|| -> Result<PathBuf> {
+        fs::create_dir(&staging)?;
+        emit_progress(
+            app,
+            "java",
+            &format!("Распаковываем Java {major} во временную папку…"),
+            10,
+            "running",
+        );
+        extract_java_archive(&archive_bytes, &staging)?;
+        let staged_java = find_java_exe(&staging)
+            .ok_or_else(|| anyhow!("В архиве Temurin не найден java.exe"))?;
+        verify_java_runtime(&staged_java, major)
+            .context("Распакованная Java не прошла проверку версии и запуска")?;
+
+        let had_previous = java_root.exists();
+        if had_previous {
+            fs::rename(java_root, &backup).with_context(|| {
+                format!("Не удалось сохранить прежнюю Java в {}", backup.display())
+            })?;
+        }
+        if let Err(error) = fs::rename(&staging, java_root) {
+            if had_previous {
+                let _ = fs::rename(&backup, java_root);
+            }
+            return Err(error).context("Не удалось активировать новую установку Java");
+        }
+
+        let active_java = find_java_exe(java_root)
+            .ok_or_else(|| anyhow!("После активации Java не найден java.exe"))?;
+        if let Err(error) = verify_java_runtime(&active_java, major) {
+            let failed = parent.join(format!(".runtime-java{major}.failed-{stamp}"));
+            let _ = fs::rename(java_root, &failed);
+            if had_previous {
+                let _ = fs::rename(&backup, java_root);
+            }
+            return Err(error).context("Активированная Java не прошла повторную проверку");
+        }
+        if had_previous {
+            let _ = fs::remove_dir_all(&backup);
+        }
+        Ok(active_java)
+    })();
+
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    install_result
+}
+
+fn extract_java_archive(bytes: &[u8], destination: &Path) -> Result<()> {
+    const MAX_ENTRIES: usize = 100_000;
+    const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+    let cursor = Cursor::new(bytes);
     let mut archive =
         ZipArchive::new(cursor).context("Скачанный файл Java не является ZIP-архивом")?;
+    if archive.len() > MAX_ENTRIES {
+        bail!("Архив Java содержит слишком много элементов.");
+    }
+
+    let mut unpacked_bytes = 0_u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let Some(relative_path) = entry.enclosed_name() else {
-            continue;
+            bail!("Архив Java содержит небезопасный путь.");
         };
-        let output_path = java_root.join(relative_path);
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| (mode & 0o170000) == 0o120000)
+        {
+            bail!("Архив Java содержит символическую ссылку; распаковка отменена.");
+        }
         if entry.is_dir() {
-            fs::create_dir_all(&output_path)?;
+            fs::create_dir_all(destination.join(relative_path))?;
             continue;
         }
+        unpacked_bytes = unpacked_bytes
+            .checked_add(entry.size())
+            .ok_or_else(|| anyhow!("Размер распакованного архива Java переполнен"))?;
+        if unpacked_bytes > MAX_UNPACKED_BYTES {
+            bail!("Распакованный архив Java превышает лимит 2 ГБ.");
+        }
+        let output_path = destination.join(relative_path);
         if let Some(parent) = output_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut output = File::create(&output_path)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output_path)?;
         io::copy(&mut entry, &mut output)?;
+        output.sync_all()?;
     }
-    find_java_exe(java_root).ok_or_else(|| {
-        anyhow!(
-            "Java скачана, но java.exe не найден. Удалите папку {} и повторите запуск.",
-            java_root.display()
-        )
-    })
+    Ok(())
+}
+
+fn parse_java_major(output: &str) -> Option<u8> {
+    for line in output.lines() {
+        let line = line.trim();
+        if !line.to_ascii_lowercase().contains("version") && !line.starts_with("openjdk") {
+            continue;
+        }
+        let version = line.split('"').nth(1).or_else(|| {
+            line.split_whitespace()
+                .find(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        })?;
+        let mut parts = version.split('.');
+        let first = parts.next()?.parse::<u8>().ok()?;
+        if first == 1 {
+            return parts.next()?.parse::<u8>().ok();
+        }
+        return Some(first);
+    }
+    None
+}
+
+fn verify_java_runtime(java_exe: &Path, expected_major: u8) -> Result<()> {
+    if !java_exe.is_file() {
+        bail!("Исполняемый файл Java не найден: {}", java_exe.display());
+    }
+    let output = Command::new(java_exe)
+        .arg("-version")
+        .output()
+        .with_context(|| format!("Не удалось выполнить {}", java_exe.display()))?;
+    if !output.status.success() {
+        bail!(
+            "Команда Java -version завершилась с ошибкой: {}",
+            output.status
+        );
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual_major = parse_java_major(&combined)
+        .ok_or_else(|| anyhow!("Не удалось определить версию Java из вывода -version"))?;
+    if actual_major != expected_major {
+        bail!("Ожидалась Java {expected_major}, но обнаружена Java {actual_major}.");
+    }
+    Ok(())
 }
 
 fn find_java_exe(root: &Path) -> Option<PathBuf> {
@@ -1974,10 +2119,29 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("file");
     let temp = path.with_file_name(format!(".{filename}.{stamp}.tmp"));
-    fs::write(&temp, bytes)?;
+
+    // Create a unique temporary file, flush its contents, and remove it on every
+    // failed write/rename path so an interrupted operation cannot accumulate junk.
+    let mut temporary = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .with_context(|| format!("Не удалось создать временный файл {}", temp.display()))?;
+    if let Err(error) = temporary
+        .write_all(bytes)
+        .and_then(|_| temporary.sync_all())
+    {
+        drop(temporary);
+        let _ = fs::remove_file(&temp);
+        return Err(error)
+            .with_context(|| format!("Не удалось записать временный файл {}", temp.display()));
+    }
+    drop(temporary);
+
     if path.exists() {
         let backup = path.with_file_name(format!(".{filename}.{stamp}.bak"));
         fs::rename(path, &backup).with_context(|| {
+            let _ = fs::remove_file(&temp);
             format!(
                 "Не удалось временно сохранить старый файл {}",
                 path.display()
@@ -1989,14 +2153,64 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
                 Ok(())
             }
             Err(error) => {
-                let _ = fs::rename(&backup, path);
+                let restore = fs::rename(&backup, path);
                 let _ = fs::remove_file(&temp);
-                Err(error)
-                    .with_context(|| format!("Не удалось атомарно заменить {}", path.display()))
+                match restore {
+                    Ok(()) => Err(error).with_context(|| {
+                        format!("Не удалось атомарно заменить {}", path.display())
+                    }),
+                    Err(restore_error) => {
+                        // Keep the .bak file: it may be the only remaining good copy.
+                        bail!(
+                            "Не удалось заменить {}: {}. Также не удалось вернуть исходный файл: {}. Резервная копия сохранена: {}",
+                            path.display(),
+                            error,
+                            restore_error,
+                            backup.display()
+                        )
+                    }
+                }
             }
         }
     } else {
-        fs::rename(&temp, path).with_context(|| format!("Не удалось сохранить {}", path.display()))
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error).with_context(|| format!("Не удалось сохранить {}", path.display()));
+        }
+        Ok(())
+    }
+}
+
+// Returns a valid managed-files state. If the JSON is malformed or has an
+// incompatible shape, preserve the original bytes under a quarantine filename
+// and return an empty state. I/O errors other than NotFound remain fatal.
+fn load_managed_files_state(path: &Path) -> Result<(ManagedFilesState, Option<PathBuf>)> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((ManagedFilesState::default(), None));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("Не удалось прочитать {}", path.display()));
+        }
+    };
+
+    match serde_json::from_slice::<ManagedFilesState>(&raw) {
+        Ok(state) => Ok((state, None)),
+        Err(_) => {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let quarantine = path.with_file_name(format!("managed-files.corrupt-{stamp}.json"));
+            fs::rename(path, &quarantine).with_context(|| {
+                format!(
+                    "Не удалось сохранить повреждённое состояние {}. Синхронизация остановлена, чтобы не потерять данные.",
+                    path.display()
+                )
+            })?;
+            Ok((ManagedFilesState::default(), Some(quarantine)))
+        }
     }
 }
 
@@ -2034,11 +2248,11 @@ fn tail_lines(input: &str, max_lines: usize, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cache_busted_metadata_url, decode_hex, detached_signature_url, ensure_launcher_profiles,
-        ensure_shared_minecraft_directory, forge_maven_version, normalize_build_manifest,
-        parse_verified_json_with_key, validate_build_id, validate_build_manifest,
-        validate_managed_path, validate_remote_catalog, verify_ed25519_payload, BuildCatalog,
-        BuildEntry, BuildManifest, LauncherConfig,
+        atomic_write, cache_busted_metadata_url, decode_hex, detached_signature_url,
+        ensure_launcher_profiles, ensure_shared_minecraft_directory, forge_maven_version,
+        load_managed_files_state, normalize_build_manifest, parse_verified_json_with_key,
+        validate_build_id, validate_build_manifest, validate_managed_path, validate_remote_catalog,
+        verify_ed25519_payload, BuildCatalog, BuildEntry, BuildManifest, LauncherConfig,
     };
     use ed25519_dalek::{Signer, SigningKey};
     use std::fs;
@@ -2344,6 +2558,86 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn corrupt_managed_state_is_quarantined_without_losing_original_bytes() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("a-project-corrupt-state-test-{stamp}"));
+        fs::create_dir_all(&root).unwrap();
+        let state_path = root.join("managed-files.json");
+        let corrupt_bytes = b"{ this is not valid json";
+        fs::write(&state_path, corrupt_bytes).unwrap();
+
+        let (state, quarantine) = load_managed_files_state(&state_path).unwrap();
+        assert!(state.files.is_empty());
+        assert!(!state_path.exists());
+        let quarantine = quarantine.expect("corrupt state must be quarantined");
+        assert_eq!(fs::read(&quarantine).unwrap(), corrupt_bytes);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_replaces_file_and_cleans_temporary_files() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("a-project-atomic-write-test-{stamp}"));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("managed-files.json");
+        fs::write(&path, b"old-state").unwrap();
+
+        atomic_write(&path, b"new-state").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new-state");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn java_version_parser_handles_modern_and_legacy_versions() {
+        assert_eq!(
+            super::parse_java_major(r#"openjdk version "17.0.12" 2024-07-16"#),
+            Some(17)
+        );
+        assert_eq!(
+            super::parse_java_major(r#"java version "1.8.0_402""#),
+            Some(8)
+        );
+        assert_eq!(super::parse_java_major("not a java version"), None);
+    }
+
+    #[test]
+    fn forge_installer_requires_install_profile() {
+        use std::io::{Cursor, Write};
+        let mut valid = Cursor::new(Vec::new());
+        {
+            let mut archive = zip::ZipWriter::new(&mut valid);
+            archive
+                .start_file(
+                    "install_profile.json",
+                    zip::write::FileOptions::<()>::default(),
+                )
+                .unwrap();
+            archive.write_all(br#"{"install":{}}"#).unwrap();
+            archive.finish().unwrap();
+        }
+        assert!(super::validate_forge_installer_bytes(valid.get_ref()).is_ok());
+
+        let mut invalid = Cursor::new(Vec::new());
+        {
+            let mut archive = zip::ZipWriter::new(&mut invalid);
+            archive
+                .start_file("readme.txt", zip::write::FileOptions::<()>::default())
+                .unwrap();
+            archive.write_all(b"not an installer").unwrap();
+            archive.finish().unwrap();
+        }
+        assert!(super::validate_forge_installer_bytes(invalid.get_ref()).is_err());
+    }
     #[test]
     fn mod_display_name_formats_filename() {
         assert_eq!(

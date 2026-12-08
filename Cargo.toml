@@ -7,6 +7,19 @@ rust-version = "1.94"
 description = "A-Project Minecraft launcher"
 authors = ["A-Project"]
 
+[features]
+default = []
+distribution-tools = []
+
+[[bin]]
+name = "a-project-launcher"
+path = "src/main.rs"
+
+[[bin]]
+name = "aproject-distribution-sign"
+path = "src/bin/aproject-distribution-sign.rs"
+required-features = ["distribution-tools"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

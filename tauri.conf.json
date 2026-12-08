@@ -1,55 +1,48 @@
 {
-    "$schema":  "https://schema.tauri.app/config/2",
-    "productName":  "A-Project Launcher",
-    "version":  "0.5.0",
-    "identifier":  "com.aproject.launcher",
-    "build":  {
-                  "frontendDist":  "ui"
-              },
-    "app":  {
-                "withGlobalTauri":  true,
-                "windows":  [
-                                {
-                                    "label":  "main",
-                                    "title":  "A-Project Launcher",
-                                    "width":  820,
-                                    "height":  520,
-                                    "minWidth":  700,
-                                    "minHeight":  460,
-                                    "center":  true,
-                                    "resizable":  true
-                                }
-                            ],
-                "security":  {
-                                 "csp":  "default-src \u0027self\u0027; style-src \u0027self\u0027 \u0027unsafe-inline\u0027; style-src-attr \u0027unsafe-inline\u0027; script-src \u0027self\u0027; img-src \u0027self\u0027 data:; font-src \u0027self\u0027 data:"
-                             }
-            },
-    "bundle":  {
-                   "active":  true,
-                   "targets":  [
-                                   "nsis"
-                               ],
-                   "createUpdaterArtifacts":  true,
-                   "icon":  [
-                                "icons/icon.ico",
-                                "icons/icon.png"
-                            ],
-                   "windows":  {
-                                   "nsis":  {
-                                                "installMode":  "currentUser"
-                                            }
-                               }
-               },
-    "plugins":  {
-                    "updater":  {
-                                    "pubkey":  "",
-                                    "endpoints":  [
-
-                                                  ],
-                                    "windows":  {
-                                                    "installMode":  "passive"
-                                                },
-                                    "requireSignedVersion":  true
-                                }
-                }
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "A-Project Launcher",
+  "version": "0.5.0",
+  "identifier": "com.aproject.launcher",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "A-Project Launcher",
+        "width": 820,
+        "height": 520,
+        "minWidth": 700,
+        "minHeight": 460,
+        "center": true,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI0NUU5ODNGQjY0QkU2QzEKUldUQjVrdTJQNWhldEUrcE5XbGgrRzV0U3laTHBHc1ROUmJZWFR0Z2U4dktZT2tSM0ltVTVyVzQK",
+      "endpoints": [],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
+    }
+  }
 }

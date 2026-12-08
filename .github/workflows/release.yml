@@ -41,7 +41,7 @@ jobs:
           }
 
       - name: Run Rust tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --features distribution-tools
 
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v1

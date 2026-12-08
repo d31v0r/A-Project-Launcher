@@ -25,7 +25,7 @@ if (!(Test-Path (Join-Path $DistributionRoot 'manifests') -PathType Container)) 
 
 $Signer = Join-Path $PWD 'target\release\aproject-distribution-sign.exe'
 if (!(Test-Path $Signer -PathType Leaf)) {
-    cargo build --release --bin aproject-distribution-sign
+    cargo build --release --features distribution-tools --bin aproject-distribution-sign
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Distribution signing utility.' }
 }
 

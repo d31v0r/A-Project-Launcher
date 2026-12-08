@@ -9,7 +9,7 @@ if ((Test-Path $PrivateKeyPath) -or (Test-Path $PublicKeyPath)) {
     throw "A key file already exists in $KeyDirectory. The key generator refuses to overwrite keys. Back up the existing pair or choose different paths deliberately."
 }
 
-cargo run --release --bin aproject-distribution-sign -- keygen $PrivateKeyPath $PublicKeyPath
+cargo run --release --features distribution-tools --bin aproject-distribution-sign -- keygen $PrivateKeyPath $PublicKeyPath
 if ($LASTEXITCODE -ne 0) {
     throw 'Failed to generate Distribution Ed25519 key pair.'
 }
