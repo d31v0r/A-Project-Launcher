@@ -40,6 +40,16 @@ jobs:
             throw "Repository variable APROJECT_DISTRIBUTION_PUBLIC_KEY must contain a 64-character Ed25519 public key in hex format."
           }
 
+          $conf = Get-Content -LiteralPath "tauri.conf.json" -Raw | ConvertFrom-Json
+          $confPub = [string]$conf.plugins.updater.pubkey
+          $envPub = $env:TAURI_UPDATER_PUBLIC_KEY.Trim()
+          if ([string]::IsNullOrWhiteSpace($confPub)) {
+            throw "tauri.conf.json plugins.updater.pubkey is empty. Put the same public key there and in TAURI_UPDATER_PUBLIC_KEY."
+          }
+          if ($confPub.Trim() -ne $envPub) {
+            throw "TAURI_UPDATER_PUBLIC_KEY does not match tauri.conf.json plugins.updater.pubkey. Update verification would fail for players."
+          }
+
       - name: Run Rust tests
         run: cargo test --all-targets --features distribution-tools
 
