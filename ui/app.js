@@ -5,7 +5,7 @@ const previewState = {
   resolution_width: 1280,
   resolution_height: 720,
   fullscreen: false,
-  launcher_version: "0.5.1",
+  launcher_version: "0.5.2",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 
@@ -408,7 +408,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.1"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.2"}`;
   $("memory-range").value = Math.max(2, Math.min(12, Math.round((settings.memory_mb || 6144) / 1024)));
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -571,8 +571,27 @@ async function installLauncherUpdate() {
   } catch (error) {
     button.disabled = false;
     button.textContent = "Установить";
-    showToast(String(error), true);
+    const text = String(error);
+    const hint = /different key|другой ключ|signature/i.test(text)
+      ? "Ключ обновления не совпадает. Установи новую версию вручную с GitHub Releases."
+      : text;
+    showToast(hint, true);
     addLog(`Не удалось установить обновление. ${error}`, "error");
+  }
+}
+
+async function selectServiceBuildForPlay() {
+  if (!serviceSelectedBuildId) {
+    showToast("Сначала выбери сборку в списке.", true);
+    return;
+  }
+  try {
+    buildSelect.value = serviceSelectedBuildId;
+    await chooseBuild();
+    setPage("play");
+    showToast(`Выбрана сборка ${serviceSelectedBuildId}`);
+  } catch (error) {
+    showToast(String(error), true);
   }
 }
 
@@ -785,6 +804,7 @@ async function init() {
   $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
   $("refresh-mods").addEventListener("click", () => loadMods(true));
   $("refresh-service").addEventListener("click", () => refreshServicePanel(true));
+  $("select-service-build").addEventListener("click", () => selectServiceBuildForPlay());
   $("run-diagnostics").addEventListener("click", () => runDiagnostics(true));
   $("copy-diagnostics").addEventListener("click", () => copyDiagnosticsReport());
   $("open-data").addEventListener("click", () => openLauncherTarget("data"));

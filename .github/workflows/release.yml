@@ -60,7 +60,11 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: A-Project Launcher ${{ github.ref_name }}
-          releaseBody: "A-Project Launcher release ${{ github.ref_name }}"
+          releaseBody: |
+            A-Project Launcher ${{ github.ref_name }}
+
+            Установка: скачайте NSIS setup и установите поверх текущей версии.
+            Автообновление работает между релизами с одной и той же парой ключей Tauri.
           releaseDraft: false
           prerelease: false
           args: --bundles nsis
