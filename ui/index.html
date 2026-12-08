@@ -19,12 +19,15 @@
         <button class="nav-item" id="nav-mods" data-page="mods" type="button" aria-label="Моды" title="Моды">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>
         </button>
+        <button class="nav-item" id="nav-service" data-page="service" type="button" aria-label="Сервис" title="Сервис">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h13"/><circle cx="18" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+        </button>
         <button class="nav-item" id="nav-settings" data-page="settings" type="button" aria-label="Настройки" title="Настройки">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5m6 0h5M4 12h2m4 0h10M4 18h10m4 0h2"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>
         </button>
       </nav>
       <div class="sidebar-spacer"></div>
-      <span class="launcher-version" id="launcher-version">v0.5.0</span>
+      <span class="launcher-version" id="launcher-version">v0.5.1</span>
     </aside>
 
     <div class="main-shell">
@@ -39,6 +42,10 @@
           <button class="quiet-button" id="refresh-mods" type="button" hidden>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.4 8A6.6 6.6 0 0 0 4.7 5.8L3.5 7"/><path d="M3.5 3.8V7h3.2M3.6 12a6.6 6.6 0 0 0 11.7 2.2l1.2-1.2"/><path d="M16.5 16.2V13h-3.2"/></svg>
             <span>Обновить список</span>
+          </button>
+          <button class="quiet-button" id="refresh-service" type="button" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.4 8A6.6 6.6 0 0 0 4.7 5.8L3.5 7"/><path d="M3.5 3.8V7h3.2M3.6 12a6.6 6.6 0 0 0 11.7 2.2l1.2-1.2"/><path d="M16.5 16.2V13h-3.2"/></svg>
+            <span>Обновить статус</span>
           </button>
         </div>
       </header>
@@ -98,10 +105,20 @@
               </details>
             </section>
 
-            <aside class="news-column" aria-label="Новости">
-              <h2>Новости</h2>
-              <div class="news-empty">
-                <p>Пока нет опубликованных новостей</p>
+            <aside class="overview-column" aria-label="Обзор сборки">
+              <div class="overview-heading">
+                <h2>Обзор</h2>
+                <span class="overview-badge" id="overview-badge" hidden>Рекомендуемая</span>
+              </div>
+              <dl class="overview-facts">
+                <div><dt>Версия сборки</dt><dd id="overview-version">—</dd></div>
+                <div><dt>Каталог</dt><dd id="overview-source">—</dd></div>
+                <div><dt>Идентификатор</dt><dd id="overview-id">—</dd></div>
+              </dl>
+              <p class="overview-note" id="overview-note">Выбери сборку, чтобы увидеть её детали.</p>
+              <div class="overview-actions">
+                <button class="secondary-button overview-action" id="overview-mods" type="button">Моды</button>
+                <button class="secondary-button overview-action" id="overview-service" type="button">Сервис</button>
               </div>
             </aside>
           </div>
@@ -122,6 +139,47 @@
             </label>
             <div class="mods-state" id="mods-state">Выбери сборку, чтобы посмотреть её моды.</div>
             <ul class="mod-list" id="mod-list" aria-label="Файлы модов"></ul>
+          </div>
+        </section>
+
+        <section class="page page-service" id="page-service" hidden>
+          <div class="service-content">
+            <div class="page-heading-row">
+              <div>
+                <h1>Сервис сборок</h1>
+                <p>Локальные инстансы, диагностика установки и быстрый доступ к журналам.</p>
+              </div>
+            </div>
+
+            <div class="service-layout">
+              <section class="service-panel" aria-label="Локальные сборки">
+                <div class="service-panel-heading">
+                  <h2>Локальные сборки</h2>
+                  <span class="mods-count" id="service-build-count"></span>
+                </div>
+                <ul class="service-build-list" id="service-build-list" aria-label="Статус сборок"></ul>
+              </section>
+
+              <section class="service-panel" aria-label="Диагностика">
+                <div class="service-panel-heading">
+                  <h2>Диагностика</h2>
+                  <span class="mods-count" id="diagnostics-summary"></span>
+                </div>
+                <p class="service-note" id="diagnostics-note">Выбери сборку слева, чтобы проверить установку.</p>
+                <ul class="diagnostics-list" id="diagnostics-list" aria-label="Проверки установки"></ul>
+                <div class="service-actions">
+                  <button class="secondary-button" id="run-diagnostics" type="button">Проверить установку</button>
+                  <button class="secondary-button" id="copy-diagnostics" type="button">Копировать отчёт</button>
+                </div>
+                <div class="service-actions">
+                  <button class="text-button" id="open-data" type="button">Папка данных</button>
+                  <button class="text-button" id="open-logs" type="button">Журналы</button>
+                  <button class="text-button" id="open-instance" type="button">Инстанс</button>
+                  <button class="text-button" id="open-game" type="button">Папка игры</button>
+                  <button class="text-button" id="open-forge-log" type="button">Журнал Forge</button>
+                </div>
+              </section>
+            </div>
           </div>
         </section>
 

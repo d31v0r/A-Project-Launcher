@@ -21,6 +21,10 @@
 /Apply-*.ps1
 /Lock-*.ps1
 /A-Project-Launcher-*.ps1
+/fix-*.ps1
+/apply-*.ps1
+/payload/
+/README.txt
 
 # Patch files
 *.patch

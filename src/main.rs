@@ -80,6 +80,23 @@ fn select_build(build_id: String) -> Result<launcher::BuildCatalogResponse, Stri
 fn get_build_mods(build_id: String) -> Result<launcher::BuildModsResponse, String> {
     launcher::get_build_mods(&build_id).map_err(|error| format!("{error:#}"))
 }
+
+#[tauri::command]
+fn get_local_build_statuses() -> Result<Vec<launcher::LocalBuildStatus>, String> {
+    launcher::get_local_build_statuses().map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn get_install_diagnostics(build_id: String) -> Result<launcher::InstallDiagnostics, String> {
+    launcher::get_install_diagnostics(&build_id).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn open_launcher_target(target: String, build_id: Option<String>) -> Result<(), String> {
+    launcher::open_launcher_target(&target, build_id.as_deref())
+        .map_err(|error| format!("{error:#}"))
+}
+
 #[tauri::command]
 fn get_launcher_status(state: State<'_, LauncherState>) -> bool {
     state.busy.load(Ordering::SeqCst)
@@ -216,6 +233,9 @@ fn main() {
             load_build_catalog,
             select_build,
             get_build_mods,
+            get_local_build_statuses,
+            get_install_diagnostics,
+            open_launcher_target,
             get_launcher_status,
             start_game,
             check_launcher_update,

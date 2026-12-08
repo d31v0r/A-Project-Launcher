@@ -77,6 +77,7 @@ pub struct SettingsData {
     pub resolution_height: u32,
     pub fullscreen: bool,
     pub launcher_version: String,
+    pub data_directory: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,6 +109,40 @@ pub struct BuildModsResponse {
     pub build: BuildSummary,
     pub mods: Vec<ModFileSummary>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalBuildStatus {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub minecraft_version: String,
+    pub forge_version: String,
+    pub recommended: bool,
+    pub selected: bool,
+    pub instance_present: bool,
+    pub game_present: bool,
+    pub managed_file_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticCheck {
+    pub name: String,
+    pub path: String,
+    pub present: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDiagnostics {
+    pub build_id: String,
+    pub build_name: String,
+    pub data_directory: String,
+    pub checks: Vec<DiagnosticCheck>,
+    pub forge_installer_log: Option<String>,
+    pub forge_debug_log: Option<String>,
+    pub ok_count: usize,
+    pub missing_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ProgressPayload {
     stage: String,
@@ -253,7 +288,7 @@ pub fn get_settings() -> Result<SettingsData> {
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let config = load_or_create_config(&paths.config)?;
-    Ok(settings_data(&config))
+    Ok(settings_data(&config, &paths))
 }
 
 pub fn update_game_settings(
@@ -281,7 +316,7 @@ pub fn update_game_settings(
     config.resolution_height = resolution_height;
     config.fullscreen = fullscreen;
     write_json_atomic(&paths.config, &config)?;
-    Ok(settings_data(&config))
+    Ok(settings_data(&config, &paths))
 }
 
 pub fn updater_endpoint() -> Result<String> {
@@ -293,7 +328,7 @@ pub fn updater_endpoint() -> Result<String> {
     Ok(endpoint.to_string())
 }
 
-fn settings_data(config: &LauncherConfig) -> SettingsData {
+fn settings_data(config: &LauncherConfig, paths: &AppPaths) -> SettingsData {
     SettingsData {
         memory_mb: config.memory_mb,
         custom_resolution: config.custom_resolution,
@@ -301,6 +336,7 @@ fn settings_data(config: &LauncherConfig) -> SettingsData {
         resolution_height: config.resolution_height,
         fullscreen: config.fullscreen,
         launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+        data_directory: paths.root.display().to_string(),
     }
 }
 
@@ -385,7 +421,7 @@ pub fn get_build_mods(build_id: &str) -> Result<BuildModsResponse> {
     validate_build_id(build_id)?;
 
     let paths = app_paths()?;
-    fs::create_dir_all(&paths.root).context("Could not create the launcher data directory")?;
+    fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let config = load_or_create_config(&paths.config)?;
     let (catalog, _) = load_catalog(&paths, &config, true)?;
     validate_catalog(&catalog)?;
@@ -394,10 +430,8 @@ pub fn get_build_mods(build_id: &str) -> Result<BuildModsResponse> {
         .iter()
         .find(|entry| entry.id == build_id)
         .cloned()
-        .ok_or_else(|| anyhow!("Build {build_id} was not found in the catalog"))?;
+        .ok_or_else(|| anyhow!("Сборка {build_id} не найдена в каталоге"))?;
 
-    // The existing loader verifies the detached Ed25519 signature before returning
-    // the manifest. The UI receives only the declared mod filenames, never file URLs.
     let manifest = load_build_manifest(&paths, &config, &entry)?;
     validate_build_manifest(&entry, &manifest)?;
 
@@ -428,6 +462,206 @@ pub fn get_build_mods(build_id: &str) -> Result<BuildModsResponse> {
         mods,
     })
 }
+
+pub fn get_local_build_statuses() -> Result<Vec<LocalBuildStatus>> {
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
+    let config = load_or_create_config(&paths.config)?;
+    let (catalog, _) = load_catalog(&paths, &config, false)?;
+    validate_catalog(&catalog)?;
+
+    let mut statuses = Vec::with_capacity(catalog.builds.len());
+    for entry in &catalog.builds {
+        let instance = instance_paths(&paths, &entry.id)?;
+        let managed_file_count = match load_managed_files_state(&instance.managed_files) {
+            Ok((state, _)) => state.files.len(),
+            Err(_) => 0,
+        };
+        statuses.push(LocalBuildStatus {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            minecraft_version: entry.minecraft_version.clone(),
+            forge_version: entry.forge_version.clone(),
+            recommended: entry.recommended,
+            selected: entry.id == config.selected_build_id,
+            instance_present: instance.base.is_dir(),
+            game_present: instance.game.is_dir(),
+            managed_file_count,
+        });
+    }
+    Ok(statuses)
+}
+
+pub fn get_install_diagnostics(build_id: &str) -> Result<InstallDiagnostics> {
+    let build_id = build_id.trim();
+    validate_build_id(build_id)?;
+
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
+    let config = load_or_create_config(&paths.config)?;
+    let (catalog, _) = load_catalog(&paths, &config, false)?;
+    validate_catalog(&catalog)?;
+    let entry = catalog
+        .builds
+        .iter()
+        .find(|entry| entry.id == build_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("Сборка {build_id} не найдена в каталоге"))?;
+
+    let instance = instance_paths(&paths, build_id)?;
+    let java_major = match load_build_manifest(&paths, &config, &entry) {
+        Ok(manifest) if manifest.java_major >= 8 => manifest.java_major,
+        _ => 17,
+    };
+    let java_root = paths.root.join(format!("runtime-java{java_major}"));
+    let java_exe = find_java_exe(&java_root);
+    let forge_coordinate = forge_maven_version(&entry.minecraft_version, &entry.forge_version);
+    let forge_version_id = format!("{}-forge-{}", entry.minecraft_version, entry.forge_version);
+    let vanilla_json = instance
+        .minecraft
+        .join("versions")
+        .join(&entry.minecraft_version)
+        .join(format!("{}.json", entry.minecraft_version));
+    let forge_json = instance
+        .minecraft
+        .join("versions")
+        .join(&forge_version_id)
+        .join(format!("{forge_version_id}.json"));
+    let forge_installer = instance.minecraft.join("versions").join(".installers").join(format!(
+        "forge-{forge_coordinate}-installer.jar"
+    ));
+    let launcher_profiles = instance.minecraft.join("launcher_profiles.json");
+    let libraries = instance.minecraft.join("libraries");
+    let logs_dir = paths.root.join("logs");
+    let forge_installer_log = logs_dir.join("forge-installer.log");
+    let forge_debug_log = logs_dir.join("forge-installer-debug.log");
+
+    let checks = vec![
+        DiagnosticCheck {
+            name: format!("Java {java_major}"),
+            path: java_exe
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| java_root.join("<java.exe>").display().to_string()),
+            present: java_exe
+                .as_ref()
+                .map(|path| verify_java_runtime(path, java_major).is_ok())
+                .unwrap_or(false),
+        },
+        DiagnosticCheck {
+            name: "Vanilla Minecraft JSON".into(),
+            path: vanilla_json.display().to_string(),
+            present: vanilla_json.is_file(),
+        },
+        DiagnosticCheck {
+            name: "Forge launcher profile".into(),
+            path: forge_json.display().to_string(),
+            present: forge_json.is_file(),
+        },
+        DiagnosticCheck {
+            name: "Forge installer JAR".into(),
+            path: forge_installer.display().to_string(),
+            present: forge_installer.is_file()
+                && validate_forge_installer_archive(&forge_installer).is_ok(),
+        },
+        DiagnosticCheck {
+            name: "Launcher profiles file".into(),
+            path: launcher_profiles.display().to_string(),
+            present: launcher_profiles.is_file(),
+        },
+        DiagnosticCheck {
+            name: "Game directory".into(),
+            path: instance.game.display().to_string(),
+            present: instance.game.is_dir(),
+        },
+        DiagnosticCheck {
+            name: "Forge libraries directory".into(),
+            path: libraries.display().to_string(),
+            present: libraries.is_dir(),
+        },
+    ];
+
+    let ok_count = checks.iter().filter(|check| check.present).count();
+    let missing_count = checks.len() - ok_count;
+
+    Ok(InstallDiagnostics {
+        build_id: entry.id,
+        build_name: entry.name,
+        data_directory: paths.root.display().to_string(),
+        checks,
+        forge_installer_log: forge_installer_log
+            .is_file()
+            .then(|| forge_installer_log.display().to_string()),
+        forge_debug_log: forge_debug_log
+            .is_file()
+            .then(|| forge_debug_log.display().to_string()),
+        ok_count,
+        missing_count,
+    })
+}
+
+pub fn open_launcher_target(target: &str, build_id: Option<&str>) -> Result<()> {
+    let paths = app_paths()?;
+    let resolved = match target {
+        "data" => paths.root.clone(),
+        "logs" => {
+            let logs = paths.root.join("logs");
+            fs::create_dir_all(&logs).context("Не удалось создать папку журналов")?;
+            logs
+        }
+        "cache" => {
+            fs::create_dir_all(&paths.cache).context("Не удалось создать папку кэша")?;
+            paths.cache.clone()
+        }
+        "instance" | "game" => {
+            let build_id = build_id
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| anyhow!("Для этой цели нужен идентификатор сборки"))?;
+            validate_build_id(build_id)?;
+            let instance = instance_paths(&paths, build_id)?;
+            if target == "game" {
+                fs::create_dir_all(&instance.game)
+                    .context("Не удалось создать игровую папку сборки")?;
+                instance.game
+            } else {
+                fs::create_dir_all(&instance.base)
+                    .context("Не удалось создать папку инстанса")?;
+                instance.base
+            }
+        }
+        "forge-log" => {
+            let logs = paths.root.join("logs");
+            fs::create_dir_all(&logs).context("Не удалось создать папку журналов")?;
+            logs.join("forge-installer.log")
+        }
+        _ => bail!("Неизвестная цель открытия: {target}"),
+    };
+
+    open_path_in_explorer(&resolved)
+}
+
+fn open_path_in_explorer(path: &Path) -> Result<()> {
+    if path.is_file() {
+        Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .with_context(|| format!("Не удалось открыть {}", path.display()))?;
+        return Ok(());
+    }
+
+    if !path.exists() {
+        fs::create_dir_all(path)
+            .with_context(|| format!("Не удалось создать {}", path.display()))?;
+    }
+    Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .with_context(|| format!("Не удалось открыть {}", path.display()))?;
+    Ok(())
+}
+
 pub fn run_launch_pipeline(
     username: String,
     requested_build_id: String,
