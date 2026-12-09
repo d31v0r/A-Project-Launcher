@@ -1,7 +1,7 @@
 [package]
 name = "a-project-launcher"
 default-run = "a-project-launcher"
-version = "0.5.16"
+version = "0.5.17"
 edition = "2021"
 rust-version = "1.94"
 description = "A-Project Minecraft launcher"
@@ -42,3 +42,4 @@ tauri-plugin-updater = "2"
 url = "2"
 walkdir = "2.5"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+discord-presence = "3.2"

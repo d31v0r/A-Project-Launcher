@@ -299,6 +299,30 @@ details[open] > summary::before {
 .nav-item:hover svg { transform: scale(1.08); }
 #nav-play svg path { fill: currentColor; stroke: none; }
 .sidebar-spacer { flex: 1; }
+.sidebar-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+.sidebar-link {
+  border: 0;
+  background: transparent;
+  color: #9aada1;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: .02em;
+  padding: 0;
+  text-decoration: none;
+  transition: color 160ms ease;
+}
+.sidebar-link:hover,
+.sidebar-link:focus-visible {
+  color: #e7f0ea;
+}
 .launcher-version {
   color: #788278;
   font-family: var(--font-display);

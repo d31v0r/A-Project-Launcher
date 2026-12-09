@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.17
+
+- Discord Rich Presence: статус лаунчера/игры + кнопки «Присоединиться» (discord.gg/ks2D7j7295) и «Разработчик» (codexdev.ru).
+- В сайдбаре ссылки «Разработчик» и «Discord».
+- Крестик всегда через Rust `handle_window_close` (оба положения трея); убран мёртвый `setActivityOpen`.
+- Расширены Vitest/Rust регрессии на UI-действия и Presence.
+
 ## 0.5.16
 
 - Discord login: classic script вместо ES module; rundll32 без CREATE_NO_WINDOW; кнопка «Войти».

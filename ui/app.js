@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.16",
+  launcher_version: "0.5.17",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -168,6 +168,11 @@ async function previewInvoke(command, args = {}) {
     case "install_launcher_update":
       return null;
     case "quit_launcher":
+      return null;
+    case "handle_window_close":
+      previewState.close_to_tray = Boolean(args.closeToTray);
+      return { action: args.closeToTray ? "hide-to-tray" : "quit-app" };
+    case "open_https_url":
       return null;
     default:
       throw new Error(`Команда ${command} доступна только в приложении.`);
@@ -497,7 +502,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.16"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.17"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -772,7 +777,6 @@ function handleProgress(payload) {
     const errorBox = $("error-box");
     errorBox.hidden = false;
     replayClass(errorBox, "is-entering");
-    setActivityOpen(true);
     showToast("Не удалось запустить Minecraft", true);
     addLog(payload.message || "Ошибка запуска", "error");
     return;
@@ -872,12 +876,9 @@ function bindWindowControls() {
     await syncMaximizedState(appWindow);
   });
   $("win-close").addEventListener("click", async () => {
-    if (closeWindowAction($("close-to-tray").checked) === "hide-to-tray") {
-      await appWindow?.hide();
-      return;
-    }
+    const closeToTray = $("close-to-tray").checked;
     try {
-      await invoke("quit_launcher");
+      await invoke("handle_window_close", { closeToTray });
     } catch (_) {
       await appWindow?.close();
     }
@@ -1013,6 +1014,16 @@ async function init() {
 
   $("nav-play").addEventListener("click", () => setPage("play"));
   $("nav-settings").addEventListener("click", () => setPage("settings"));
+  $("developer-link").addEventListener("click", () => {
+    void invoke("open_https_url", { url: "https://codexdev.ru" }).catch((error) => {
+      showToast(String(error), true);
+    });
+  });
+  $("discord-community-link").addEventListener("click", () => {
+    void invoke("open_https_url", { url: "https://discord.gg/ks2D7j7295" }).catch((error) => {
+      showToast(String(error), true);
+    });
+  });
   $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
   buildSelect.addEventListener("click", (event) => {
     event.stopPropagation();

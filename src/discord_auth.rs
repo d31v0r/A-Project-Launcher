@@ -816,4 +816,127 @@ mod tests {
         let digest = Sha256::digest(verifier.as_bytes());
         assert_eq!(code_challenge_s256(verifier), base64url_nopad(&digest));
     }
+
+    #[test]
+    fn avatar_url_uses_gif_for_animated_hash_and_default_index() {
+        let animated = avatar_url("123", Some("a_deadbeef"));
+        assert!(animated.contains("/avatars/123/a_deadbeef.gif"));
+        let still = avatar_url("123", Some("deadbeef"));
+        assert!(still.contains("/avatars/123/deadbeef.png"));
+        let fallback = avatar_url("123456789012345678", None);
+        assert!(fallback.contains("/embed/avatars/"));
+        assert!(fallback.ends_with(".png"));
+    }
+
+    #[test]
+    fn empty_status_and_session_status_shape() {
+        let empty = empty_status(true);
+        assert!(empty.configured);
+        assert!(!empty.logged_in);
+        assert!(empty.discord_id.is_none());
+
+        let session = DiscordSessionFile {
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_at: 1,
+            discord_id: "42".into(),
+            username: "user".into(),
+            global_name: Some("Display".into()),
+            avatar: Some("hash".into()),
+            minecraft_username: "User_Nick".into(),
+        };
+        let status = status_from_session(&session);
+        assert!(status.logged_in);
+        assert_eq!(status.discord_id.as_deref(), Some("42"));
+        assert_eq!(status.minecraft_username.as_deref(), Some("User_Nick"));
+        assert!(status.avatar_url.as_ref().unwrap().contains("/avatars/42/hash.png"));
+    }
+
+    #[test]
+    fn minecraft_username_falls_back_to_id_suffix_when_empty() {
+        let user = DiscordUser {
+            id: "123456789".to_string(),
+            username: "!!!".to_string(),
+            global_name: Some("***".to_string()),
+            avatar: None,
+        };
+        let nick = minecraft_username_from_discord(&user);
+        assert!(nick.len() >= 3);
+        assert!(nick.len() <= 16);
+        assert!(nick.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
+    }
+
+    #[test]
+    fn oauth_callback_ignores_wrong_scheme_host() {
+        assert!(classify_oauth_callback(
+            &Url::parse("http://a-project-launcher/callback?code=1&state=2").unwrap()
+        )
+        .is_none());
+        assert_eq!(
+            classify_oauth_callback(
+                &Url::parse("a-project-launcher://callback?error=access_denied").unwrap()
+            ),
+            Some(OAuthCallbackKind::Denied {
+                description: "access_denied".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn deep_link_constants_match_protocol() {
+        assert_eq!(DEEP_LINK_SCHEME, "a-project-launcher");
+        assert_eq!(REDIRECT_URI, "a-project-launcher://callback");
+    }
+
+    #[test]
+    fn open_browser_rejects_non_discord_and_unsafe_chars() {
+        assert!(open_browser("https://evil.com/oauth").is_err());
+        assert!(open_browser("http://discord.com/oauth").is_err());
+        assert!(open_browser("https://discord.com/oauth\n").is_err());
+    }
+
+    #[test]
+    fn generate_verifier_and_state_have_safe_charset() {
+        let verifier = generate_code_verifier();
+        let state = generate_state();
+        assert!(verifier.len() >= 40);
+        assert!(state.len() >= 20);
+        assert!(verifier
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')));
+        assert!(state
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')));
+    }
+
+    #[test]
+    fn apply_user_to_session_refreshes_minecraft_username() {
+        let mut session = DiscordSessionFile {
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_at: 1,
+            discord_id: "1".into(),
+            username: "old".into(),
+            global_name: Some("Old Name".into()),
+            avatar: None,
+            minecraft_username: "Old_Name".into(),
+        };
+        apply_user_to_session(
+            &mut session,
+            DiscordUser {
+                id: "1".into(),
+                username: "newuser".into(),
+                global_name: Some("New Nick!!".into()),
+                avatar: Some("hash".into()),
+            },
+        );
+        assert_eq!(session.username, "newuser");
+        assert_eq!(session.global_name.as_deref(), Some("New Nick!!"));
+        assert_eq!(session.avatar.as_deref(), Some("hash"));
+        assert!(session
+            .minecraft_username
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
+        assert_ne!(session.minecraft_username, "Old_Name");
+    }
 }

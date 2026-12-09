@@ -491,6 +491,20 @@ pub fn close_request_action(close_to_tray: bool) -> CloseRequestAction {
     }
 }
 
+pub fn apply_close_request_action(
+    window: &tauri::WebviewWindow,
+    close_to_tray: bool,
+) {
+    match close_request_action(close_to_tray) {
+        CloseRequestAction::HideToTray => {
+            let _ = window.hide();
+        }
+        CloseRequestAction::ExitApp => {
+            window.app_handle().exit(0);
+        }
+    }
+}
+
 pub fn updater_endpoint() -> Result<String> {
     let endpoint = DEFAULT_UPDATER_ENDPOINT.trim();
     if is_placeholder_url(endpoint) {
@@ -1123,6 +1137,7 @@ pub fn run_launch_pipeline(
         100,
         "success",
     );
+    crate::discord_presence::set_playing(&build_entry.name);
     if config.hide_on_game_launch {
         hide_main_window(&app);
     }
@@ -2547,6 +2562,7 @@ fn monitor_game_process(mut child: Child, app: AppHandle, busy: Arc<AtomicBool>)
             Err(error) => emit_progress(&app, "game-exited", &format!("Не удалось отследить завершение Minecraft: {error}"), 100, "error"),
         }
         busy.store(false, Ordering::SeqCst);
+        crate::discord_presence::set_idle();
         show_main_window(&app);
     });
 }
@@ -3584,7 +3600,7 @@ mod tests {
     }
 
     #[test]
-    fn close_request_exits_when_tray_mode_disabled() {
+    fn close_request_covers_both_tray_toggle_positions() {
         assert_eq!(
             super::close_request_action(true),
             super::CloseRequestAction::HideToTray
@@ -3592,6 +3608,10 @@ mod tests {
         assert_eq!(
             super::close_request_action(false),
             super::CloseRequestAction::ExitApp
+        );
+        assert_ne!(
+            super::close_request_action(true),
+            super::close_request_action(false)
         );
     }
 
@@ -3968,5 +3988,172 @@ mod tests {
         assert!(!super::needs_managed_redownload(Some(hash), hash));
         assert!(super::needs_managed_redownload(None, hash));
         assert!(super::needs_managed_redownload(Some("cc"), hash));
+    }
+
+    #[test]
+    fn sanitize_resets_invalid_memory_resolution_and_build_id() {
+        let mut config = LauncherConfig::default();
+        config.memory_mb = 3000;
+        config.resolution_width = 100;
+        config.resolution_height = 50;
+        config.selected_build_id = "../evil".to_string();
+        config.forge_version = String::new();
+        assert!(super::sanitize_launcher_config(&mut config));
+        assert_eq!(config.memory_mb, 6144);
+        assert_eq!(config.resolution_width, 1280);
+        assert_eq!(config.resolution_height, 720);
+        assert_eq!(config.selected_build_id, LauncherConfig::default().selected_build_id);
+        assert!(!config.forge_version.is_empty());
+        assert!(!super::sanitize_launcher_config(&mut config));
+    }
+
+    #[test]
+    fn known_loaders_and_display_names() {
+        assert!(super::is_known_loader("Forge"));
+        assert!(super::is_known_loader("neoforge"));
+        assert!(super::is_known_loader("FABRIC"));
+        assert!(!super::is_known_loader("quilt"));
+        assert_eq!(super::loader_display_name("forge"), "Forge");
+        assert_eq!(super::loader_display_name("neoforge"), "NeoForge");
+        assert_eq!(super::loader_display_name("fabric"), "Fabric");
+        assert_eq!(super::loader_display_name("other"), "Loader");
+    }
+
+    #[test]
+    fn sha256_and_version_and_placeholder_rules() {
+        let ok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert!(super::validate_sha256(ok).is_ok());
+        assert!(super::validate_sha256("abc").is_err());
+        assert!(super::validate_version_component("1.20.1", "mc").is_ok());
+        assert!(super::validate_version_component("47.4.29", "forge").is_ok());
+        assert!(super::validate_version_component("../x", "mc").is_err());
+        assert!(super::is_placeholder_url(""));
+        assert!(super::is_placeholder_url("https://raw.githubusercontent.com/OWNER/repo/main/x"));
+        assert!(super::is_placeholder_url("https://example.com/REPLACE_ME"));
+        assert!(!super::is_placeholder_url("https://example.com/catalog.json"));
+    }
+
+    #[test]
+    fn encode_hex_roundtrips_with_decode() {
+        let bytes = [0x0a_u8, 0xff, 0x10, 0x00];
+        let hex = super::encode_hex(&bytes);
+        assert_eq!(hex, "0aff1000");
+        let decoded = decode_hex::<4>(&hex, "roundtrip").unwrap();
+        assert_eq!(decoded, bytes);
+    }
+
+    #[test]
+    fn tail_lines_keeps_last_lines_and_truncates_chars() {
+        let input = "a\nb\nc\nd\ne";
+        assert_eq!(super::tail_lines(input, 2, 100), "d\ne");
+        let long = "x".repeat(50);
+        let trimmed = super::tail_lines(&long, 10, 10);
+        assert!(trimmed.starts_with('…'));
+        assert!(trimmed.contains('x'));
+        assert!(trimmed.len() < long.len());
+    }
+
+    #[test]
+    fn news_feed_rejects_empty_title_and_non_https_url() {
+        let mut feed = NewsFeedDocument {
+            schema_version: 1,
+            source: "test".to_string(),
+            items: vec![NewsFeedEntry {
+                id: "one".to_string(),
+                title: "   ".to_string(),
+                body: "Body".to_string(),
+                author: "Author".to_string(),
+                published_at: "2026-12-09T00:00:00Z".to_string(),
+                url: None,
+            }],
+        };
+        assert!(validate_news_feed(&feed).is_err());
+
+        feed.items[0].title = "Title".to_string();
+        feed.items[0].url = Some("http://example.com/news".to_string());
+        assert!(validate_news_feed(&feed).is_err());
+
+        feed.items[0].url = Some("https://example.com/news".to_string());
+        assert!(validate_news_feed(&feed).is_ok());
+    }
+
+    #[test]
+    fn build_id_rejects_empty_and_oversized() {
+        assert!(validate_build_id("").is_err());
+        assert!(validate_build_id(&"a".repeat(49)).is_err());
+        assert!(validate_build_id("ok_build-1").is_ok());
+    }
+
+    #[test]
+    fn managed_path_allows_config_and_rejects_backslash() {
+        assert!(validate_managed_path("config/mezz.toml").is_ok());
+        assert!(validate_managed_path(r"mods\evil.jar").is_err());
+        assert!(validate_managed_path("mods/nested/mod.jar").is_ok());
+    }
+
+    #[test]
+    fn validate_catalog_rejects_duplicates_and_bad_schema() {
+        let mut catalog = BuildCatalog {
+            schema_version: 99,
+            builds: vec![BuildEntry {
+                id: "main".to_string(),
+                name: "Main".to_string(),
+                description: String::new(),
+                manifest_url: String::new(),
+                version: "1.0.0".to_string(),
+                minecraft_version: "1.20.1".to_string(),
+                loader: LoaderManifest::default(),
+                forge_version: "47.4.29".to_string(),
+                recommended: true,
+            }],
+        };
+        assert!(super::validate_catalog(&catalog).is_err());
+
+        catalog.schema_version = 2;
+        catalog.builds.push(BuildEntry {
+            id: "MAIN".to_string(),
+            name: "Dup".to_string(),
+            description: String::new(),
+            manifest_url: String::new(),
+            version: "1.0.0".to_string(),
+            minecraft_version: "1.20.1".to_string(),
+            loader: LoaderManifest::default(),
+            forge_version: "47.4.29".to_string(),
+            recommended: false,
+        });
+        assert!(super::validate_catalog(&catalog).is_err());
+    }
+
+    #[test]
+    fn open_https_url_rejects_quotes_and_newlines_before_spawn() {
+        assert!(super::open_https_url("https://example.com/a\"b").is_err());
+        assert!(super::open_https_url("https://example.com/a\nb").is_err());
+    }
+
+    #[test]
+    fn settings_data_includes_version_and_tray_flags() {
+        let root = std::env::temp_dir().join(format!(
+            "aproject-settings-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = super::AppPaths {
+            root: root.clone(),
+            config: root.join("config.json"),
+            java_root: root.join("java"),
+            cache: root.join("cache"),
+            instances: root.join("instances"),
+            shared_minecraft: root.join("shared"),
+        };
+        let mut config = LauncherConfig::default();
+        config.close_to_tray = false;
+        config.hide_on_game_launch = false;
+        let settings = super::settings_data(&config, &paths);
+        assert_eq!(settings.launcher_version, env!("CARGO_PKG_VERSION"));
+        assert!(!settings.close_to_tray);
+        assert!(!settings.hide_on_game_launch);
+        assert!(settings.data_directory.contains("aproject-settings-"));
     }
 }

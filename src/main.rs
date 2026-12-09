@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod discord_auth;
+mod discord_presence;
 mod launcher;
 
 use serde::Serialize;
@@ -57,6 +58,11 @@ fn load_settings() -> Result<launcher::SettingsData, String> {
 #[tauri::command]
 fn quit_launcher(app: AppHandle) {
     app.exit(0);
+}
+
+#[tauri::command]
+fn handle_window_close(window: tauri::WebviewWindow, close_to_tray: bool) {
+    launcher::apply_close_request_action(&window, close_to_tray);
 }
 
 #[tauri::command]
@@ -355,6 +361,7 @@ fn main() {
             }
 
             tray.build(app)?;
+            discord_presence::start();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -363,13 +370,11 @@ fn main() {
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                match launcher::close_request_action(launcher::close_to_tray_enabled()) {
-                    launcher::CloseRequestAction::HideToTray => {
-                        let _ = window.hide();
-                    }
-                    launcher::CloseRequestAction::ExitApp => {
-                        window.app_handle().exit(0);
-                    }
+                if let Some(main) = window.app_handle().get_webview_window("main") {
+                    launcher::apply_close_request_action(
+                        &main,
+                        launcher::close_to_tray_enabled(),
+                    );
                 }
             }
         })
@@ -377,6 +382,7 @@ fn main() {
             load_settings,
             save_game_settings,
             quit_launcher,
+            handle_window_close,
             load_build_catalog,
             select_build,
             get_build_mods,

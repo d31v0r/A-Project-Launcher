@@ -1,15 +1,58 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEVELOPER_URL,
+  DISCORD_INVITE_URL,
   DISCORD_LOGIN_BUTTON_LABEL,
+  MEMORY_MAX_GB,
+  MEMORY_MIN_GB,
+  NAV_BUTTON_IDS,
+  PAGES,
+  PLAY_CONTROL_IDS,
+  REQUIRED_INVOKE_COMMANDS,
+  SETTINGS_CONTROL_IDS,
+  TRAY_TOGGLE_IDS,
   UI_BOOT_SEQUENCE,
+  WINDOW_CONTROL_IDS,
+  assertCloseWorksForBothTrayPositions,
+  authGateHintText,
+  buildOptionLabel,
+  buildSaveGameSettingsPayload,
+  busyDisablesControls,
   catalogErrorKeepsBuilds,
   catalogRefreshErrorToast,
+  clampMemoryGb,
+  closeButtonInvoke,
   closeButtonTitle,
   closeWindowAction,
   discordLoginButtonLabel,
+  discordRevokedToast,
+  discordStatusInvoke,
   isAuthGateLocked,
+  isValidMinecraftNick,
+  loadCatalogInvoke,
+  maximizeButtonTitle,
+  memoryGbToMb,
+  memoryMbToGb,
+  navButtonForPage,
+  openExternalLinkInvoke,
+  pageIsValid,
+  presenceButtonContract,
+  PRESENCE_DEVELOPER_BUTTON_LABEL,
+  PRESENCE_JOIN_BUTTON_LABEL,
+  progressEndsBusy,
+  progressMarksLaunched,
+  progressPercentWidth,
   runUiBootSequence,
+  selectBuildInvoke,
+  shouldKeepSavedUsername,
+  startGameFailureToast,
+  startGameInvoke,
   trayToggleMustPersistImmediately,
+  updaterAvailableToast,
+  updaterInstallHint,
+  updaterNoUpdateToast,
+  updaterNotConfiguredToast,
+  validateCustomResolution,
   validateStartGame
 } from "./app-logic.js";
 
@@ -18,6 +61,11 @@ describe("auth gate", () => {
     expect(isAuthGateLocked({ configured: true, logged_in: false })).toBe(true);
     expect(isAuthGateLocked({ configured: true, logged_in: true })).toBe(false);
     expect(isAuthGateLocked({ configured: false, logged_in: false })).toBe(false);
+  });
+
+  it("switches gate hint for pending login", () => {
+    expect(authGateHintText(false)).toContain("Войди через Discord");
+    expect(authGateHintText(true)).toContain("Подтверди вход");
   });
 });
 
@@ -32,6 +80,15 @@ describe("catalog refresh errors", () => {
     expect(catalogRefreshErrorToast("timeout")).toBe(
       "Не удалось обновить список: timeout"
     );
+    expect(catalogRefreshErrorToast("")).toContain("неизвестная ошибка");
+  });
+
+  it("builds catalog invoke payload", () => {
+    expect(loadCatalogInvoke(true)).toEqual({
+      command: "load_build_catalog",
+      args: { forceRefresh: true }
+    });
+    expect(loadCatalogInvoke(false).args.forceRefresh).toBe(false);
   });
 });
 
@@ -45,9 +102,19 @@ describe("start game validation", () => {
         selectedBuildId: "main"
       }).reason
     ).toBe("discord-login-required");
+    expect(startGameFailureToast("discord-login-required")).toContain("Discord");
   });
 
-  it("rejects bad nick and missing build", () => {
+  it("rejects busy, bad nick and missing build", () => {
+    expect(
+      validateStartGame({
+        busy: true,
+        discordStatus: { configured: false, logged_in: false },
+        username: "GoodNick",
+        selectedBuildId: "main"
+      }).reason
+    ).toBe("busy");
+
     expect(
       validateStartGame({
         busy: false,
@@ -60,14 +127,27 @@ describe("start game validation", () => {
     expect(
       validateStartGame({
         busy: false,
+        discordStatus: { configured: true, logged_in: true, minecraft_username: "xx" },
+        username: "xx",
+        selectedBuildId: "main"
+      }).reason
+    ).toBe("discord-nick-invalid");
+
+    expect(
+      validateStartGame({
+        busy: false,
         discordStatus: { configured: true, logged_in: true, minecraft_username: "GoodNick" },
         username: "GoodNick",
         selectedBuildId: ""
       }).reason
     ).toBe("build-required");
+
+    expect(startGameFailureToast("nick-invalid")).toContain("3 до 16");
+    expect(startGameFailureToast("build-required")).toContain("сборку");
+    expect(startGameFailureToast("busy")).toBeNull();
   });
 
-  it("accepts valid play request", () => {
+  it("accepts valid play request and builds invoke", () => {
     expect(
       validateStartGame({
         busy: false,
@@ -76,6 +156,56 @@ describe("start game validation", () => {
         selectedBuildId: "main"
       })
     ).toEqual({ ok: true, username: "Good_Nick" });
+    expect(startGameInvoke("Good_Nick", "main")).toEqual({
+      command: "start_game",
+      args: { username: "Good_Nick", buildId: "main" }
+    });
+  });
+});
+
+describe("memory and resolution", () => {
+  it("clamps memory to 2..12 GB", () => {
+    expect(clampMemoryGb(1)).toBe(MEMORY_MIN_GB);
+    expect(clampMemoryGb(99)).toBe(MEMORY_MAX_GB);
+    expect(clampMemoryGb("7.4")).toBe(7);
+    expect(clampMemoryGb("nope")).toBe(MEMORY_MIN_GB);
+    expect(memoryGbToMb(6)).toBe(6144);
+    expect(memoryMbToGb(8192)).toBe(8);
+  });
+
+  it("validates custom resolution bounds", () => {
+    expect(validateCustomResolution(false, 100, 100).ok).toBe(true);
+    expect(validateCustomResolution(true, 1280, 720).ok).toBe(true);
+    expect(validateCustomResolution(true, 100, 720).ok).toBe(false);
+    expect(validateCustomResolution(true, 1280, 100).ok).toBe(false);
+  });
+
+  it("builds save_game_settings payload for tray and memory", () => {
+    const payload = buildSaveGameSettingsPayload({
+      memoryGb: 6,
+      customResolution: false,
+      resolutionWidth: 1280,
+      resolutionHeight: 720,
+      fullscreen: false,
+      closeToTray: false,
+      hideOnGameLaunch: true
+    });
+    expect(payload.ok).toBe(true);
+    expect(payload.command).toBe("save_game_settings");
+    expect(payload.args.closeToTray).toBe(false);
+    expect(payload.args.hideOnGameLaunch).toBe(true);
+    expect(payload.args.memoryMb).toBe(6144);
+
+    const bad = buildSaveGameSettingsPayload({
+      memoryGb: 4,
+      customResolution: true,
+      resolutionWidth: 10,
+      resolutionHeight: 10,
+      fullscreen: false,
+      closeToTray: true,
+      hideOnGameLaunch: true
+    });
+    expect(bad.ok).toBe(false);
   });
 });
 
@@ -83,13 +213,100 @@ describe("login and tray UX contracts", () => {
   it("keeps short login label", () => {
     expect(DISCORD_LOGIN_BUTTON_LABEL).toBe("Войти");
     expect(discordLoginButtonLabel(false)).toBe("Войти");
+    expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("maps tray toggle to hide or quit", () => {
+  it("maps tray toggle to hide or quit for both positions", () => {
     expect(closeWindowAction(true)).toBe("hide-to-tray");
     expect(closeWindowAction(false)).toBe("quit-app");
     expect(closeButtonTitle(false)).toBe("Закрыть");
+    expect(closeButtonInvoke(true).command).toBe("handle_window_close");
+    expect(closeButtonInvoke(false).args.closeToTray).toBe(false);
     expect(trayToggleMustPersistImmediately()).toBe(true);
+    expect(
+      assertCloseWorksForBothTrayPositions((enabled) => ({
+        action: closeWindowAction(enabled)
+      }))
+    ).toBe(true);
+  });
+});
+
+describe("navigation and build select", () => {
+  it("knows only play and settings pages", () => {
+    expect(PAGES).toEqual(["play", "settings"]);
+    expect(pageIsValid("play")).toBe(true);
+    expect(pageIsValid("mods")).toBe(false);
+    expect(navButtonForPage("settings")).toBe("nav-settings");
+    expect(NAV_BUTTON_IDS).toEqual(["nav-play", "nav-settings"]);
+  });
+
+  it("labels recommended builds and selects by id", () => {
+    expect(buildOptionLabel({ name: "Main", recommended: true })).toContain("рекоменд");
+    expect(buildOptionLabel({ name: "Tech", recommended: false })).toBe("Tech");
+    expect(selectBuildInvoke("technical")).toEqual({
+      command: "select_build",
+      args: { buildId: "technical" }
+    });
+  });
+});
+
+describe("progress and updater", () => {
+  it("clamps progress width and ends busy on exit/error", () => {
+    expect(progressPercentWidth(150)).toBe("100%");
+    expect(progressPercentWidth(-5)).toBe("0%");
+    expect(progressPercentWidth("x")).toBeNull();
+    expect(progressEndsBusy({ stage: "game-exited" })).toBe(true);
+    expect(progressEndsBusy({ status: "error" })).toBe(true);
+    expect(progressEndsBusy({ status: "running" })).toBe(false);
+    expect(progressMarksLaunched({ status: "success", stage: "launched" })).toBe(true);
+    expect(progressMarksLaunched({ status: "success", stage: "game-exited" })).toBe(false);
+  });
+
+  it("maps updater toasts and install key mismatch hint", () => {
+    expect(updaterNotConfiguredToast(false)).toContain("Автообновление");
+    expect(updaterNotConfiguredToast(true)).toBeNull();
+    expect(updaterNoUpdateToast(false)).toContain("нет");
+    expect(updaterAvailableToast("0.5.17")).toBe("Доступна версия 0.5.17");
+    expect(updaterInstallHint("signature failed")).toContain("Ключ обновления");
+    expect(updaterInstallHint("network down")).toBe("network down");
+  });
+});
+
+describe("discord helpers", () => {
+  it("validates nick persistence and revoke toast", () => {
+    expect(isValidMinecraftNick("Good_Nick")).toBe(true);
+    expect(shouldKeepSavedUsername("ab")).toBe(false);
+    expect(discordRevokedToast()).toContain("отозван");
+    expect(discordStatusInvoke("logout_discord").command).toBe("logout_discord");
+  });
+
+  it("exposes rich presence buttons and developer links", () => {
+    expect(presenceButtonContract()).toEqual([
+      { label: PRESENCE_JOIN_BUTTON_LABEL, url: DISCORD_INVITE_URL },
+      { label: PRESENCE_DEVELOPER_BUTTON_LABEL, url: DEVELOPER_URL }
+    ]);
+    expect(openExternalLinkInvoke(DEVELOPER_URL)).toEqual({
+      command: "open_https_url",
+      args: { url: "https://codexdev.ru" }
+    });
+    expect(DISCORD_INVITE_URL).toBe("https://discord.gg/ks2D7j7295");
+  });
+});
+
+describe("window and busy contracts", () => {
+  it("lists window and tray controls", () => {
+    expect(WINDOW_CONTROL_IDS).toEqual(["win-minimize", "win-maximize", "win-close"]);
+    expect(TRAY_TOGGLE_IDS).toEqual(["close-to-tray", "hide-on-game-launch"]);
+    expect(maximizeButtonTitle(true)).toBe("Свернуть в окно");
+    expect(maximizeButtonTitle(false)).toBe("Развернуть");
+    expect(busyDisablesControls()).toEqual(SETTINGS_CONTROL_IDS);
+    expect(PLAY_CONTROL_IDS).toContain("play-button");
+  });
+
+  it("lists required invoke commands including handle_window_close", () => {
+    expect(REQUIRED_INVOKE_COMMANDS).toContain("handle_window_close");
+    expect(REQUIRED_INVOKE_COMMANDS).toContain("start_game");
+    expect(REQUIRED_INVOKE_COMMANDS).toContain("save_game_settings");
   });
 });
 
