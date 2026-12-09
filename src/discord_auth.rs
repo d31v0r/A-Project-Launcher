@@ -360,12 +360,44 @@ fn load_session_refreshed() -> Result<Option<DiscordSessionFile>> {
     let Some(mut session) = load_session()? else {
         return Ok(None);
     };
-    if session.expires_at > now_unix() + 30 {
-        return Ok(Some(session));
+
+    if session.expires_at <= now_unix() + 30 {
+        if !try_refresh_session(&mut session)? {
+            return Ok(None);
+        }
     }
+
+    match probe_discord_user(&session.access_token) {
+        UserProbe::Valid(user) => {
+            apply_user_to_session(&mut session, user);
+            save_session(&session)?;
+            Ok(Some(session))
+        }
+        UserProbe::Revoked => {
+            if try_refresh_session(&mut session)? {
+                match probe_discord_user(&session.access_token) {
+                    UserProbe::Valid(user) => {
+                        apply_user_to_session(&mut session, user);
+                        save_session(&session)?;
+                        Ok(Some(session))
+                    }
+                    UserProbe::Revoked | UserProbe::Transient(_) => {
+                        let _ = logout_discord();
+                        Ok(None)
+                    }
+                }
+            } else {
+                Ok(None)
+            }
+        }
+        UserProbe::Transient(_) => Ok(Some(session)),
+    }
+}
+
+fn try_refresh_session(session: &mut DiscordSessionFile) -> Result<bool> {
     if session.refresh_token.trim().is_empty() {
         let _ = logout_discord();
-        return Ok(None);
+        return Ok(false);
     }
     match refresh_tokens(&session.refresh_token) {
         Ok(tokens) => {
@@ -377,19 +409,52 @@ fn load_session_refreshed() -> Result<Option<DiscordSessionFile>> {
             }
             session.expires_at =
                 now_unix().saturating_add(tokens.expires_in.saturating_sub(60).max(60));
-            let user = fetch_discord_user(&session.access_token)?;
-            session.minecraft_username = minecraft_username_from_discord(&user);
-            session.discord_id = user.id;
-            session.username = user.username;
-            session.global_name = user.global_name;
-            session.avatar = user.avatar;
-            save_session(&session)?;
-            Ok(Some(session))
+            save_session(session)?;
+            Ok(true)
         }
         Err(_) => {
             let _ = logout_discord();
-            Ok(None)
+            Ok(false)
         }
+    }
+}
+
+fn apply_user_to_session(session: &mut DiscordSessionFile, user: DiscordUser) {
+    session.minecraft_username = minecraft_username_from_discord(&user);
+    session.discord_id = user.id;
+    session.username = user.username;
+    session.global_name = user.global_name;
+    session.avatar = user.avatar;
+}
+
+enum UserProbe {
+    Valid(DiscordUser),
+    Revoked,
+    Transient(anyhow::Error),
+}
+
+fn probe_discord_user(access_token: &str) -> UserProbe {
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return UserProbe::Transient(error.into()),
+    };
+    let response = match client.get(USER_URL).bearer_auth(access_token).send() {
+        Ok(response) => response,
+        Err(error) => return UserProbe::Transient(error.into()),
+    };
+    let status = response.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return UserProbe::Revoked;
+    }
+    if !status.is_success() {
+        return UserProbe::Transient(anyhow!("Discord /users/@me вернул HTTP {status}"));
+    }
+    match response.json::<DiscordUser>() {
+        Ok(user) => UserProbe::Valid(user),
+        Err(error) => UserProbe::Transient(error.into()),
     }
 }
 
@@ -452,21 +517,11 @@ fn parse_token_response(response: reqwest::blocking::Response) -> Result<TokenRe
 }
 
 fn fetch_discord_user(access_token: &str) -> Result<DiscordUser> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .context("Не удалось создать HTTP-клиент Discord")?;
-    let response = client
-        .get(USER_URL)
-        .bearer_auth(access_token)
-        .send()
-        .context("Не удалось запросить профиль Discord")?;
-    if !response.status().is_success() {
-        bail!("Discord /users/@me вернул HTTP {}", response.status());
+    match probe_discord_user(access_token) {
+        UserProbe::Valid(user) => Ok(user),
+        UserProbe::Revoked => bail!("Доступ Discord отозван. Войди снова."),
+        UserProbe::Transient(error) => Err(error).context("Не удалось запросить профиль Discord"),
     }
-    response
-        .json::<DiscordUser>()
-        .context("Некорректный профиль Discord")
 }
 
 fn open_browser(url: &str) -> Result<()> {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.12
+
+- При отзыве Discord OAuth сессия сбрасывается: повторная проверка токена, экран входа и уведомление.
+
 ## 0.5.11
 
 - Discord OAuth2 Public Client + PKCE: deep link `a-project-launcher://callback`, экран входа до основного UI, ник и аватар из Discord.

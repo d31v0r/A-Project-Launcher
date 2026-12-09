@@ -7,7 +7,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.11",
+  launcher_version: "0.5.12",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -427,7 +427,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.11"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.12"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -545,10 +545,27 @@ function applyDiscordStatus(status) {
   }
 }
 
-async function refreshDiscordAuth() {
+async function refreshDiscordAuth(options = {}) {
+  const notifyRevoked = options.notifyRevoked === true;
+  const wasLoggedIn = !!discordStatus.logged_in;
   const status = await invoke("get_discord_auth_status");
   applyDiscordStatus(status);
+  if (notifyRevoked && wasLoggedIn && status?.configured && !status.logged_in) {
+    showToast("Доступ Discord отозван. Войди снова.", true);
+  }
   return status;
+}
+
+function startDiscordSessionWatch() {
+  const tick = () => {
+    if (!discordStatus.configured || !discordStatus.logged_in || discordLoginPending || busy) return;
+    void refreshDiscordAuth({ notifyRevoked: true }).catch(() => undefined);
+  };
+  setInterval(tick, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") tick();
+  });
+  window.addEventListener("focus", tick);
 }
 
 async function startDiscordLogin() {
@@ -864,6 +881,8 @@ async function init() {
     showToast(String(message), true);
     addLog(`Discord-вход не удался. ${message}`, "error");
   });
+
+  startDiscordSessionWatch();
 
   try {
     if (await invoke("get_launcher_status")) setBusy(true);
