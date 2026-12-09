@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   DEVELOPER_URL,
-  DISCORD_INVITE_URL,
   DISCORD_LOGIN_BUTTON_LABEL,
   MEMORY_MAX_GB,
   MEMORY_MIN_GB,
@@ -36,9 +35,9 @@ import {
   navButtonForPage,
   openExternalLinkInvoke,
   pageIsValid,
-  presenceButtonContract,
-  PRESENCE_DEVELOPER_BUTTON_LABEL,
-  PRESENCE_JOIN_BUTTON_LABEL,
+  presenceContract,
+  PRESENCE_IDLE_STATE,
+  PRESENCE_LARGE_IMAGE,
   progressEndsBusy,
   progressMarksLaunched,
   progressPercentWidth,
@@ -280,16 +279,18 @@ describe("discord helpers", () => {
     expect(discordStatusInvoke("logout_discord").command).toBe("logout_discord");
   });
 
-  it("exposes rich presence buttons and developer links", () => {
-    expect(presenceButtonContract()).toEqual([
-      { label: PRESENCE_JOIN_BUTTON_LABEL, url: DISCORD_INVITE_URL },
-      { label: PRESENCE_DEVELOPER_BUTTON_LABEL, url: DEVELOPER_URL }
-    ]);
+  it("exposes presence without buttons and with developer link text", () => {
+    expect(presenceContract()).toEqual({
+      buttons: [],
+      developerUrl: DEVELOPER_URL,
+      idleState: PRESENCE_IDLE_STATE,
+      largeImage: PRESENCE_LARGE_IMAGE
+    });
     expect(openExternalLinkInvoke(DEVELOPER_URL)).toEqual({
       command: "open_https_url",
       args: { url: "https://codexdev.ru" }
     });
-    expect(DISCORD_INVITE_URL).toBe("https://discord.gg/ks2D7j7295");
+    expect(PRESENCE_IDLE_STATE).toBe("codexdev.ru");
   });
 });
 

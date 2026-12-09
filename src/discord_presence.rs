@@ -4,12 +4,12 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DISCORD_INVITE_URL: &str = "https://discord.gg/ks2D7j7295";
 pub const DEVELOPER_URL: &str = "https://codexdev.ru";
-pub const BUTTON_JOIN_LABEL: &str = "Присоединиться";
-pub const BUTTON_DEVELOPER_LABEL: &str = "Разработчик";
+pub const PRESENCE_LARGE_IMAGE: &str =
+    "https://raw.githubusercontent.com/d31v0r/A-Project-Launcher/main/icons/icon.png";
+pub const PRESENCE_LARGE_TEXT: &str = "A-Project Launcher";
 pub const IDLE_DETAILS: &str = "В лаунчере A-Project";
-pub const IDLE_STATE: &str = "Готов к запуску";
+pub const IDLE_STATE: &str = "codexdev.ru";
 pub const PLAYING_DETAILS: &str = "Играет на A-Project";
 
 const DISCORD_CLIENT_ID: &str = match option_env!("APROJECT_DISCORD_CLIENT_ID") {
@@ -24,12 +24,6 @@ pub enum PresenceMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PresenceButton {
-    pub label: &'static str,
-    pub url: &'static str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresenceText {
     pub details: String,
     pub state: String,
@@ -39,19 +33,6 @@ static COMMAND_TX: OnceLock<SyncSender<PresenceMode>> = OnceLock::new();
 static SESSION_START: OnceLock<u64> = OnceLock::new();
 static LAST_MODE: Mutex<PresenceMode> = Mutex::new(PresenceMode::Idle);
 
-pub fn presence_buttons() -> [PresenceButton; 2] {
-    [
-        PresenceButton {
-            label: BUTTON_JOIN_LABEL,
-            url: DISCORD_INVITE_URL,
-        },
-        PresenceButton {
-            label: BUTTON_DEVELOPER_LABEL,
-            url: DEVELOPER_URL,
-        },
-    ]
-}
-
 pub fn presence_text(mode: &PresenceMode) -> PresenceText {
     match mode {
         PresenceMode::Idle => PresenceText {
@@ -60,7 +41,7 @@ pub fn presence_text(mode: &PresenceMode) -> PresenceText {
         },
         PresenceMode::Playing { build_name } => PresenceText {
             details: PLAYING_DETAILS.to_string(),
-            state: format!("Сборка: {build_name}"),
+            state: format!("Сборка: {build_name} · {DEVELOPER_URL}"),
         },
     }
 }
@@ -73,26 +54,17 @@ pub fn parse_discord_client_id(raw: &str) -> Option<u64> {
     trimmed.parse::<u64>().ok()
 }
 
-pub fn validate_presence_button(label: &str, url: &str) -> Result<(), String> {
-    let label_len = label.chars().count();
-    if !(1..=32).contains(&label_len) {
-        return Err(format!("Длина подписи кнопки должна быть 1–32, сейчас {label_len}"));
+pub fn validate_presence_image(image: &str) -> Result<(), String> {
+    let len = image.len();
+    if !(1..=300).contains(&len) {
+        return Err(format!("Длина large_image должна быть 1–300, сейчас {len}"));
     }
-    let url_len = url.len();
-    if !(1..=512).contains(&url_len) {
-        return Err(format!("Длина URL кнопки должна быть 1–512, сейчас {url_len}"));
+    if image.starts_with("https://") || image.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+    }) {
+        return Ok(());
     }
-    if !url.starts_with("https://") {
-        return Err("URL кнопки Rich Presence должен быть HTTPS".to_string());
-    }
-    Ok(())
-}
-
-pub fn validate_configured_presence_buttons() -> Result<(), String> {
-    for button in presence_buttons() {
-        validate_presence_button(button.label, button.url)?;
-    }
-    Ok(())
+    Err("large_image должен быть HTTPS URL или asset key".to_string())
 }
 
 fn session_start_unix() -> u64 {
@@ -107,12 +79,16 @@ fn session_start_unix() -> u64 {
 fn apply_activity(activity: Activity, mode: &PresenceMode) -> Activity {
     let text = presence_text(mode);
     let started = session_start_unix();
-    let mut activity = activity.details(text.details).state(text.state);
+    let mut activity = activity
+        .details(text.details)
+        .state(text.state)
+        .assets(|assets| {
+            assets
+                .large_image(PRESENCE_LARGE_IMAGE)
+                .large_text(PRESENCE_LARGE_TEXT)
+        });
     if started > 0 {
         activity = activity.timestamps(|timestamps| timestamps.start(started));
-    }
-    for button in presence_buttons() {
-        activity = activity.append_buttons(|item| item.label(button.label).url(button.url));
     }
     activity
 }
@@ -121,7 +97,7 @@ pub fn start() {
     let Some(client_id) = parse_discord_client_id(DISCORD_CLIENT_ID) else {
         return;
     };
-    if validate_configured_presence_buttons().is_err() {
+    if validate_presence_image(PRESENCE_LARGE_IMAGE).is_err() {
         return;
     }
 
@@ -188,31 +164,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presence_buttons_match_product_links() {
-        let buttons = presence_buttons();
-        assert_eq!(buttons[0].label, "Присоединиться");
-        assert_eq!(buttons[0].url, "https://discord.gg/ks2D7j7295");
-        assert_eq!(buttons[1].label, "Разработчик");
-        assert_eq!(buttons[1].url, "https://codexdev.ru");
-        assert!(validate_configured_presence_buttons().is_ok());
-    }
+    fn presence_has_no_buttons_and_shows_developer() {
+        let idle = presence_text(&PresenceMode::Idle);
+        assert_eq!(idle.state, "codexdev.ru");
+        assert!(!idle.details.to_lowercase().contains("discord.gg"));
 
-    #[test]
-    fn presence_text_covers_idle_and_playing() {
-        assert_eq!(
-            presence_text(&PresenceMode::Idle),
-            PresenceText {
-                details: IDLE_DETAILS.to_string(),
-                state: IDLE_STATE.to_string(),
-            }
-        );
-        assert_eq!(
-            presence_text(&PresenceMode::Playing {
-                build_name: "Основная".into()
-            })
-            .state,
-            "Сборка: Основная"
-        );
+        let playing = presence_text(&PresenceMode::Playing {
+            build_name: "Основная".into(),
+        });
+        assert!(playing.state.contains("Основная"));
+        assert!(playing.state.contains(DEVELOPER_URL));
+        assert!(validate_presence_image(PRESENCE_LARGE_IMAGE).is_ok());
+        assert!(PRESENCE_LARGE_IMAGE.starts_with("https://"));
+        assert!(PRESENCE_LARGE_IMAGE.ends_with("/icons/icon.png"));
     }
 
     #[test]
@@ -220,15 +184,18 @@ mod tests {
         assert_eq!(parse_discord_client_id(""), None);
         assert_eq!(parse_discord_client_id("  "), None);
         assert_eq!(parse_discord_client_id("abc"), None);
-        assert_eq!(parse_discord_client_id("123456789012345678"), Some(123456789012345678));
+        assert_eq!(
+            parse_discord_client_id("1580216563737428080"),
+            Some(1580216563737428080)
+        );
     }
 
     #[test]
-    fn presence_button_validation_enforces_discord_limits() {
-        assert!(validate_presence_button("ok", "https://example.com").is_ok());
-        assert!(validate_presence_button("", "https://example.com").is_err());
-        assert!(validate_presence_button(&"x".repeat(33), "https://example.com").is_err());
-        assert!(validate_presence_button("ok", "http://example.com").is_err());
-        assert!(validate_presence_button("ok", &format!("https://x/{}", "a".repeat(520))).is_err());
+    fn presence_image_validation() {
+        assert!(validate_presence_image("logo").is_ok());
+        assert!(validate_presence_image("https://example.com/a.png").is_ok());
+        assert!(validate_presence_image("").is_err());
+        assert!(validate_presence_image(&"a".repeat(301)).is_err());
+        assert!(validate_presence_image("http://bad.example/a.png").is_err());
     }
 }

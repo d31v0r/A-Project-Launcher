@@ -1,9 +1,13 @@
 # Changelog
 
+## 0.5.18
+
+- Rich Presence без кнопок: иконка лаунчера + текст `codexdev.ru` (без Discord invite).
+- В сайдбаре только ссылка «Разработчик».
+
 ## 0.5.17
 
-- Discord Rich Presence: статус лаунчера/игры + кнопки «Присоединиться» (discord.gg/ks2D7j7295) и «Разработчик» (codexdev.ru).
-- В сайдбаре ссылки «Разработчик» и «Discord».
+- Discord Rich Presence: статус лаунчера/игры.
 - Крестик всегда через Rust `handle_window_close` (оба положения трея); убран мёртвый `setActivityOpen`.
 - Расширены Vitest/Rust регрессии на UI-действия и Presence.
 

@@ -5,15 +5,13 @@ import { JSDOM } from "jsdom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEVELOPER_URL,
-  DISCORD_INVITE_URL,
   DISCORD_LOGIN_BUTTON_LABEL,
   FORBIDDEN_UNDEFINED_CALLS,
   NAV_BUTTON_IDS,
   openExternalLinkInvoke,
-  PRESENCE_DEVELOPER_BUTTON_LABEL,
-  PRESENCE_JOIN_BUTTON_LABEL,
+  PRESENCE_IDLE_STATE,
+  PRESENCE_LARGE_IMAGE,
   SIDEBAR_DEVELOPER_LINK_ID,
-  SIDEBAR_DISCORD_LINK_ID,
   PLAY_CONTROL_IDS,
   REQUIRED_EVENT_BINDINGS,
   REQUIRED_INVOKE_COMMANDS,
@@ -155,11 +153,11 @@ describe("every required control exists in HTML", () => {
     }
   });
 
-  it("has developer and discord sidebar links", () => {
+  it("has developer sidebar link only", () => {
     expect(document.getElementById(SIDEBAR_DEVELOPER_LINK_ID).textContent.trim()).toBe(
       "Разработчик"
     );
-    expect(document.getElementById(SIDEBAR_DISCORD_LINK_ID).textContent.trim()).toBe("Discord");
+    expect(document.getElementById("discord-community-link")).toBeNull();
   });
 });
 
@@ -405,15 +403,18 @@ describe("play / discord / catalog user decisions", () => {
 });
 
 describe("rich presence and public links", () => {
-  it("keeps UI and Rust presence URLs in sync", () => {
+  it("keeps UI and Rust presence without Discord buttons", () => {
     const presenceRs = readFileSync(join(rootDir, "src", "discord_presence.rs"), "utf8");
-    expect(presenceRs).toContain(`"${DISCORD_INVITE_URL}"`);
     expect(presenceRs).toContain(`"${DEVELOPER_URL}"`);
-    expect(presenceRs).toContain(`"${PRESENCE_JOIN_BUTTON_LABEL}"`);
-    expect(presenceRs).toContain(`"${PRESENCE_DEVELOPER_BUTTON_LABEL}"`);
+    expect(presenceRs).toContain(`"${PRESENCE_IDLE_STATE}"`);
+    expect(presenceRs).toContain(PRESENCE_LARGE_IMAGE);
+    expect(presenceRs).not.toContain("https://discord.gg/");
+    expect(presenceRs).not.toContain("append_buttons");
+    expect(presenceRs).not.toContain("Присоединиться");
     expect(mainRs).toContain("discord_presence::start()");
     expect(appJsSource).toContain(`url: "${DEVELOPER_URL}"`);
-    expect(appJsSource).toContain(`url: "${DISCORD_INVITE_URL}"`);
+    expect(appJsSource).not.toContain("discord-community-link");
+    expect(indexHtml).not.toContain("discord-community-link");
   });
 
   it("opens developer site through open_https_url", async () => {

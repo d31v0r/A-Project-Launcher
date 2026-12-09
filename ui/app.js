@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.17",
+  launcher_version: "0.5.18",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -502,7 +502,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.17"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.18"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -1016,11 +1016,6 @@ async function init() {
   $("nav-settings").addEventListener("click", () => setPage("settings"));
   $("developer-link").addEventListener("click", () => {
     void invoke("open_https_url", { url: "https://codexdev.ru" }).catch((error) => {
-      showToast(String(error), true);
-    });
-  });
-  $("discord-community-link").addEventListener("click", () => {
-    void invoke("open_https_url", { url: "https://discord.gg/ks2D7j7295" }).catch((error) => {
       showToast(String(error), true);
     });
   });
