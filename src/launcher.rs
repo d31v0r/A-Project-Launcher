@@ -16,7 +16,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 use walkdir::WalkDir;
 use zip::ZipArchive;
@@ -62,6 +62,8 @@ struct LauncherConfig {
     resolution_width: u32,
     resolution_height: u32,
     fullscreen: bool,
+    close_to_tray: bool,
+    hide_on_game_launch: bool,
 }
 
 impl Default for LauncherConfig {
@@ -74,6 +76,8 @@ impl Default for LauncherConfig {
             resolution_width: 1280,
             resolution_height: 720,
             fullscreen: false,
+            close_to_tray: true,
+            hide_on_game_launch: true,
         }
     }
 }
@@ -85,6 +89,8 @@ pub struct SettingsData {
     pub resolution_width: u32,
     pub resolution_height: u32,
     pub fullscreen: bool,
+    pub close_to_tray: bool,
+    pub hide_on_game_launch: bool,
     pub launcher_version: String,
     pub data_directory: String,
 }
@@ -358,6 +364,8 @@ pub fn update_game_settings(
     resolution_width: u32,
     resolution_height: u32,
     fullscreen: bool,
+    close_to_tray: bool,
+    hide_on_game_launch: bool,
 ) -> Result<SettingsData> {
     if !(2048..=12288).contains(&memory_mb) || memory_mb % 1024 != 0 {
         bail!("Выделенная память должна быть от 2 до 12 ГБ с шагом 1 ГБ.");
@@ -376,8 +384,17 @@ pub fn update_game_settings(
     config.resolution_width = resolution_width;
     config.resolution_height = resolution_height;
     config.fullscreen = fullscreen;
+    config.close_to_tray = close_to_tray;
+    config.hide_on_game_launch = hide_on_game_launch;
     write_json_atomic(&paths.config, &config)?;
     Ok(settings_data(&config, &paths))
+}
+
+pub fn close_to_tray_enabled() -> bool {
+    match app_paths().and_then(|paths| load_or_create_config(&paths.config)) {
+        Ok(config) => config.close_to_tray,
+        Err(_) => LauncherConfig::default().close_to_tray,
+    }
 }
 
 pub fn updater_endpoint() -> Result<String> {
@@ -396,6 +413,8 @@ fn settings_data(config: &LauncherConfig, paths: &AppPaths) -> SettingsData {
         resolution_width: config.resolution_width,
         resolution_height: config.resolution_height,
         fullscreen: config.fullscreen,
+        close_to_tray: config.close_to_tray,
+        hide_on_game_launch: config.hide_on_game_launch,
         launcher_version: env!("CARGO_PKG_VERSION").to_string(),
         data_directory: paths.root.display().to_string(),
     }
@@ -1023,6 +1042,9 @@ pub fn run_launch_pipeline(
         100,
         "success",
     );
+    if config.hide_on_game_launch {
+        hide_main_window(&app);
+    }
     monitor_game_process(child, app, busy);
     Ok(())
 }
@@ -2327,7 +2349,22 @@ fn monitor_game_process(mut child: Child, app: AppHandle, busy: Arc<AtomicBool>)
             Err(error) => emit_progress(&app, "game-exited", &format!("Не удалось отследить завершение Minecraft: {error}"), 100, "error"),
         }
         busy.store(false, Ordering::SeqCst);
+        show_main_window(&app);
     });
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 pub fn report_error(app: &AppHandle, message: &str) {
@@ -3340,6 +3377,8 @@ mod tests {
         assert_eq!(config.resolution_width, 1280);
         assert_eq!(config.resolution_height, 720);
         assert!(!config.fullscreen);
+        assert!(config.close_to_tray);
+        assert!(config.hide_on_game_launch);
     }
 
     #[test]

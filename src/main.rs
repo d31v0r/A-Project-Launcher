@@ -7,7 +7,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, State, WindowEvent,
+};
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
@@ -55,6 +59,8 @@ fn save_game_settings(
     resolution_width: u32,
     resolution_height: u32,
     fullscreen: bool,
+    close_to_tray: bool,
+    hide_on_game_launch: bool,
 ) -> Result<launcher::SettingsData, String> {
     launcher::update_game_settings(
         memory_mb,
@@ -62,6 +68,8 @@ fn save_game_settings(
         resolution_width,
         resolution_height,
         fullscreen,
+        close_to_tray,
+        hide_on_game_launch,
     )
     .map_err(|error| format!("{error:#}"))
 }
@@ -244,15 +252,54 @@ async fn install_launcher_update(
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            launcher::show_main_window(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(LauncherState::default())
         .manage(PendingUpdateState::default())
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "tray-show", "Открыть лаунчер", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray-quit", "Выйти", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::with_id("main-tray")
+                .menu(&menu)
+                .tooltip("A-Project Launcher")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray-show" => launcher::show_main_window(app),
+                    "tray-quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        launcher::show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+
+            tray.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if launcher::close_to_tray_enabled() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_game_settings,

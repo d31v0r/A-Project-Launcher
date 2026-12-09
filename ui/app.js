@@ -5,7 +5,9 @@ const previewState = {
   resolution_width: 1280,
   resolution_height: 720,
   fullscreen: false,
-  launcher_version: "0.5.9",
+  close_to_tray: true,
+  hide_on_game_launch: true,
+  launcher_version: "0.5.10",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 
@@ -46,7 +48,9 @@ async function previewInvoke(command, args = {}) {
         custom_resolution: args.customResolution,
         resolution_width: args.resolutionWidth,
         resolution_height: args.resolutionHeight,
-        fullscreen: args.fullscreen
+        fullscreen: args.fullscreen,
+        close_to_tray: args.closeToTray,
+        hide_on_game_launch: args.hideOnGameLaunch
       });
       return { ...previewState };
     case "get_launcher_status":
@@ -213,6 +217,8 @@ function setBusy(value) {
   $("resolution-width").disabled = value;
   $("resolution-height").disabled = value;
   $("fullscreen").disabled = value;
+  $("close-to-tray").disabled = value;
+  $("hide-on-game-launch").disabled = value;
   $("save-settings").disabled = value;
   $("check-updates").disabled = value;
   $("install-update").disabled = value || !updateAvailable;
@@ -409,13 +415,23 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.9"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.10"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
   $("resolution-height").value = settings.resolution_height || 720;
   $("fullscreen").checked = Boolean(settings.fullscreen);
+  $("close-to-tray").checked = settings.close_to_tray !== false;
+  $("hide-on-game-launch").checked = settings.hide_on_game_launch !== false;
   renderResolutionState();
+  syncCloseButtonTitle();
+}
+
+function syncCloseButtonTitle() {
+  const closeToTray = $("close-to-tray").checked;
+  const closeButton = $("win-close");
+  closeButton.title = closeToTray ? "Свернуть в трей" : "Закрыть";
+  closeButton.setAttribute("aria-label", closeButton.title);
 }
 
 async function saveSettings() {
@@ -441,13 +457,18 @@ async function saveSettings() {
       customResolution,
       resolutionWidth,
       resolutionHeight,
-      fullscreen: $("fullscreen").checked
+      fullscreen: $("fullscreen").checked,
+      closeToTray: $("close-to-tray").checked,
+      hideOnGameLaunch: $("hide-on-game-launch").checked
     });
     setMemoryGb(Math.round((settings.memory_mb || memoryMb) / 1024), "both");
+    $("close-to-tray").checked = settings.close_to_tray !== false;
+    $("hide-on-game-launch").checked = settings.hide_on_game_launch !== false;
+    syncCloseButtonTitle();
     button.textContent = "Сохранено";
     replayClass(button, "is-saved");
-    showToast("Настройки Minecraft сохранены");
-    addLog("Настройки Minecraft сохранены.", "success");
+    showToast("Настройки сохранены");
+    addLog("Настройки сохранены.", "success");
     setTimeout(() => {
       button.textContent = "Сохранить настройки";
       button.classList.remove("is-saved");
@@ -634,7 +655,35 @@ function bindWindowControls() {
   void appWindow.onResized?.(() => { void syncMaximizedState(appWindow); });
 }
 
+function lockBrowserChrome() {
+  document.addEventListener("contextmenu", (event) => event.preventDefault());
+  document.addEventListener("dragstart", (event) => {
+    if (event.target.closest("input, textarea")) return;
+    event.preventDefault();
+  });
+  document.addEventListener("dragover", (event) => event.preventDefault());
+  document.addEventListener("drop", (event) => event.preventDefault());
+  document.addEventListener("auxclick", (event) => {
+    if (event.button === 1) event.preventDefault();
+  });
+  document.addEventListener("wheel", (event) => {
+    if (event.ctrlKey) event.preventDefault();
+  }, { passive: false });
+  document.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && ["+", "-", "=", "_", "0"].includes(event.key)) {
+      event.preventDefault();
+      return;
+    }
+    if (!hasTauri) return;
+    if (key === "f5" || ((event.ctrlKey || event.metaKey) && key === "r")) {
+      event.preventDefault();
+    }
+  });
+}
+
 async function init() {
+  lockBrowserChrome();
   if (!hasTauri) $("preview-indicator").hidden = false;
   bindWindowControls();
 
@@ -741,7 +790,9 @@ async function init() {
     syncActivityCount();
     addLog("Журнал очищен.");
   });
+  $("close-to-tray").addEventListener("change", syncCloseButtonTitle);
   syncActivityCount();
+  syncCloseButtonTitle();
   document.addEventListener("keydown", (event) => {
     if (event.target.matches("input, textarea, select") || event.altKey || event.ctrlKey || event.metaKey) return;
     const pageByKey = { "1": "play", "2": "settings" };

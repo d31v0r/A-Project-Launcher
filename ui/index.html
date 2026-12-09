@@ -23,7 +23,7 @@
           <svg class="icon-maximize" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx=".6" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>
           <svg class="icon-restore" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.6 4.2h4.2v4.2H3.6z" fill="none" stroke="currentColor" stroke-width="1.15"/><path d="M4.7 4.2V3.2h4.1v4.1H7.8" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>
         </button>
-        <button class="window-button window-button-close" id="win-close" type="button" aria-label="Закрыть" title="Закрыть">
+        <button class="window-button window-button-close" id="win-close" type="button" aria-label="Свернуть в трей" title="Свернуть в трей">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2L3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
         </button>
       </div>
@@ -41,7 +41,7 @@
         </button>
       </nav>
       <div class="sidebar-spacer"></div>
-      <span class="launcher-version" id="launcher-version">v0.5.9</span>
+      <span class="launcher-version" id="launcher-version">v0.5.10</span>
     </aside>
 
     <div class="main-shell">
@@ -169,6 +169,35 @@
                   <label class="toggle-control">
                     <span>Включить</span>
                     <input id="fullscreen" type="checkbox">
+                    <span class="toggle-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-panel tray-settings" aria-label="Параметры окна">
+              <div class="setting">
+                <div class="setting-control-row">
+                  <div class="setting-copy">
+                    <h2>Закрытие в трей</h2>
+                    <p>Крестик скрывает лаунчер в трей вместо выхода.</p>
+                  </div>
+                  <label class="toggle-control">
+                    <span>Включить</span>
+                    <input id="close-to-tray" type="checkbox" checked>
+                    <span class="toggle-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting setting-last">
+                <div class="setting-control-row">
+                  <div class="setting-copy">
+                    <h2>Скрывать при запуске игры</h2>
+                    <p>После старта Minecraft окно уходит в трей и возвращается после выхода.</p>
+                  </div>
+                  <label class="toggle-control">
+                    <span>Включить</span>
+                    <input id="hide-on-game-launch" type="checkbox" checked>
                     <span class="toggle-track" aria-hidden="true"></span>
                   </label>
                 </div>
