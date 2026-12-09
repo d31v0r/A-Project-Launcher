@@ -11,7 +11,7 @@ use std::sync::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, State, WindowEvent,
+    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -52,6 +52,11 @@ struct AppUpdateResponse {
 #[tauri::command]
 fn load_settings() -> Result<launcher::SettingsData, String> {
     launcher::get_settings().map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn quit_launcher(app: AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -357,15 +362,21 @@ fn main() {
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if launcher::close_to_tray_enabled() {
-                    api.prevent_close();
-                    let _ = window.hide();
+                api.prevent_close();
+                match launcher::close_request_action(launcher::close_to_tray_enabled()) {
+                    launcher::CloseRequestAction::HideToTray => {
+                        let _ = window.hide();
+                    }
+                    launcher::CloseRequestAction::ExitApp => {
+                        window.app_handle().exit(0);
+                    }
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_game_settings,
+            quit_launcher,
             load_build_catalog,
             select_build,
             get_build_mods,

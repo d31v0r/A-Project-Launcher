@@ -1,10 +1,60 @@
-import {
-  catalogErrorKeepsBuilds,
-  catalogRefreshErrorToast,
-  isAuthGateLocked,
-  runUiBootSequence,
-  validateStartGame
-} from "./app-logic.js";
+function isAuthGateLocked(discordStatus) {
+  return Boolean(discordStatus?.configured && !discordStatus?.logged_in);
+}
+
+function catalogErrorKeepsBuilds(buildsLength, forceRemote) {
+  return buildsLength > 0 && forceRemote === true;
+}
+
+function catalogRefreshErrorToast(detail) {
+  return `Не удалось обновить список: ${String(detail || "неизвестная ошибка")}`;
+}
+
+function validateStartGame({
+  busy,
+  discordStatus,
+  username,
+  selectedBuildId
+}) {
+  if (busy) {
+    return { ok: false, reason: "busy" };
+  }
+  if (discordStatus?.configured && !discordStatus?.logged_in) {
+    return { ok: false, reason: "discord-login-required" };
+  }
+  const nick = String(username || "").trim();
+  if (!/^[A-Za-z0-9_]{3,16}$/.test(nick)) {
+    return {
+      ok: false,
+      reason: discordStatus?.configured ? "discord-nick-invalid" : "nick-invalid"
+    };
+  }
+  if (!selectedBuildId) {
+    return { ok: false, reason: "build-required" };
+  }
+  return { ok: true, username: nick };
+}
+
+const UI_BOOT_SEQUENCE = [
+  "launcher-listeners",
+  "discord-listeners",
+  "loadSettings",
+  "loadCatalog",
+  "refreshDiscordAuth"
+];
+
+async function runUiBootSequence(steps) {
+  const completed = [];
+  for (const step of UI_BOOT_SEQUENCE) {
+    const runner = steps[step];
+    if (typeof runner !== "function") {
+      throw new Error(`Missing boot step: ${step}`);
+    }
+    await runner();
+    completed.push(step);
+  }
+  return completed;
+}
 
 const previewListeners = Object.create(null);
 const previewState = {
@@ -15,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.15",
+  launcher_version: "0.5.16",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -116,6 +166,8 @@ async function previewInvoke(command, args = {}) {
     case "check_launcher_update":
       return { configured: false, update: null };
     case "install_launcher_update":
+      return null;
+    case "quit_launcher":
       return null;
     default:
       throw new Error(`Команда ${command} доступна только в приложении.`);
@@ -445,7 +497,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.15"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.16"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -457,16 +509,27 @@ async function loadSettings() {
   syncCloseButtonTitle();
 }
 
+function closeWindowAction(closeToTrayEnabled) {
+  return closeToTrayEnabled ? "hide-to-tray" : "quit-app";
+}
+
+function closeButtonTitle(closeToTrayEnabled) {
+  return closeToTrayEnabled ? "Свернуть в трей" : "Закрыть";
+}
+
+function discordLoginButtonLabel(pending) {
+  return pending ? "Ожидание браузера…" : "Войти";
+}
+
 function syncCloseButtonTitle() {
   const closeToTray = $("close-to-tray").checked;
   const closeButton = $("win-close");
-  closeButton.title = closeToTray ? "Свернуть в трей" : "Закрыть";
+  closeButton.title = closeButtonTitle(closeToTray);
   closeButton.setAttribute("aria-label", closeButton.title);
 }
 
-async function saveSettings() {
-  const button = $("save-settings");
-  const memoryGb = setMemoryGb(memoryInput.value, "both");
+async function persistGameSettings() {
+  const memoryGb = setMemoryGb(memoryInput.value || MEMORY_MIN_GB, "both");
   const memoryMb = memoryGb * 1024;
   const customResolution = $("custom-resolution").checked;
   const resolutionWidth = Number($("resolution-width").value);
@@ -475,26 +538,31 @@ async function saveSettings() {
   if (customResolution && (!Number.isInteger(resolutionWidth) || !Number.isInteger(resolutionHeight)
       || resolutionWidth < 800 || resolutionWidth > 7680
       || resolutionHeight < 600 || resolutionHeight > 4320)) {
-    showToast("Разрешение должно быть от 800×600 до 7680×4320.", true);
-    return;
+    throw new Error("Разрешение должно быть от 800×600 до 7680×4320.");
   }
 
+  const settings = await invoke("save_game_settings", {
+    memoryMb,
+    customResolution,
+    resolutionWidth,
+    resolutionHeight,
+    fullscreen: $("fullscreen").checked,
+    closeToTray: $("close-to-tray").checked,
+    hideOnGameLaunch: $("hide-on-game-launch").checked
+  });
+  setMemoryGb(Math.round((settings.memory_mb || memoryMb) / 1024), "both");
+  $("close-to-tray").checked = settings.close_to_tray !== false;
+  $("hide-on-game-launch").checked = settings.hide_on_game_launch !== false;
+  syncCloseButtonTitle();
+  return settings;
+}
+
+async function saveSettings() {
+  const button = $("save-settings");
   button.disabled = true;
   button.textContent = "Сохранение…";
   try {
-    const settings = await invoke("save_game_settings", {
-      memoryMb,
-      customResolution,
-      resolutionWidth,
-      resolutionHeight,
-      fullscreen: $("fullscreen").checked,
-      closeToTray: $("close-to-tray").checked,
-      hideOnGameLaunch: $("hide-on-game-launch").checked
-    });
-    setMemoryGb(Math.round((settings.memory_mb || memoryMb) / 1024), "both");
-    $("close-to-tray").checked = settings.close_to_tray !== false;
-    $("hide-on-game-launch").checked = settings.hide_on_game_launch !== false;
-    syncCloseButtonTitle();
+    await persistGameSettings();
     button.textContent = "Сохранено";
     replayClass(button, "is-saved");
     showToast("Настройки сохранены");
@@ -508,6 +576,15 @@ async function saveSettings() {
     showToast(String(error), true);
   } finally {
     button.disabled = busy;
+  }
+}
+
+async function persistTraySettingsFromToggle() {
+  syncCloseButtonTitle();
+  try {
+    await persistGameSettings();
+  } catch (error) {
+    showToast(String(error), true);
   }
 }
 
@@ -534,9 +611,7 @@ function applyDiscordStatus(status) {
   usernameInput.disabled = busy || configured;
   usernameLabel.textContent = configured ? "Игровой ник из Discord" : "Игровой ник";
   discordLoginButton.disabled = busy || discordLoginPending;
-  discordLoginLabel.textContent = discordLoginPending
-    ? "Ожидание браузера…"
-    : "Войти через Discord";
+  discordLoginLabel.textContent = discordLoginButtonLabel(discordLoginPending);
   authGateHint.textContent = discordLoginPending
     ? "Подтверди вход в Discord, затем разреши открыть A-Project Launcher."
     : "Войди через Discord, чтобы открыть лаунчер.";
@@ -796,7 +871,17 @@ function bindWindowControls() {
     await appWindow?.toggleMaximize();
     await syncMaximizedState(appWindow);
   });
-  $("win-close").addEventListener("click", () => appWindow?.close());
+  $("win-close").addEventListener("click", async () => {
+    if (closeWindowAction($("close-to-tray").checked) === "hide-to-tray") {
+      await appWindow?.hide();
+      return;
+    }
+    try {
+      await invoke("quit_launcher");
+    } catch (_) {
+      await appWindow?.close();
+    }
+  });
 
   const titlebar = document.querySelector(".titlebar-drag");
   titlebar?.addEventListener("dblclick", async () => {
@@ -847,6 +932,9 @@ async function init() {
   } else if (savedUsername) {
     localStorage.removeItem("a-project-username");
   }
+
+  discordLoginButton.addEventListener("click", () => void startDiscordLogin());
+  discordLogoutButton.addEventListener("click", () => void logoutDiscord());
 
   await runUiBootSequence({
     "launcher-listeners": async () => {
@@ -926,8 +1014,6 @@ async function init() {
   $("nav-play").addEventListener("click", () => setPage("play"));
   $("nav-settings").addEventListener("click", () => setPage("settings"));
   $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
-  discordLoginButton.addEventListener("click", () => void startDiscordLogin());
-  discordLogoutButton.addEventListener("click", () => void logoutDiscord());
   buildSelect.addEventListener("click", (event) => {
     event.stopPropagation();
     toggleBuildDropdown();
@@ -983,7 +1069,12 @@ async function init() {
   $("save-settings").addEventListener("click", saveSettings);
   $("check-updates").addEventListener("click", () => checkLauncherUpdate(false));
   $("install-update").addEventListener("click", installLauncherUpdate);
-  $("close-to-tray").addEventListener("change", syncCloseButtonTitle);
+  $("close-to-tray").addEventListener("change", () => {
+    void persistTraySettingsFromToggle();
+  });
+  $("hide-on-game-launch").addEventListener("change", () => {
+    void persistTraySettingsFromToggle();
+  });
   syncCloseButtonTitle();
   document.addEventListener("keydown", (event) => {
     if (event.target.matches("input, textarea, select") || event.altKey || event.ctrlKey || event.metaKey) return;

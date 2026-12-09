@@ -1,5 +1,24 @@
+export const DISCORD_LOGIN_BUTTON_LABEL = "Войти";
+export const DISCORD_LOGIN_PENDING_LABEL = "Ожидание браузера…";
+
 export function isAuthGateLocked(discordStatus) {
   return Boolean(discordStatus?.configured && !discordStatus?.logged_in);
+}
+
+export function discordLoginButtonLabel(pending) {
+  return pending ? DISCORD_LOGIN_PENDING_LABEL : DISCORD_LOGIN_BUTTON_LABEL;
+}
+
+export function closeWindowAction(closeToTrayEnabled) {
+  return closeToTrayEnabled ? "hide-to-tray" : "quit-app";
+}
+
+export function closeButtonTitle(closeToTrayEnabled) {
+  return closeToTrayEnabled ? "Свернуть в трей" : "Закрыть";
+}
+
+export function trayToggleMustPersistImmediately() {
+  return true;
 }
 
 export function catalogErrorKeepsBuilds(buildsLength, forceRemote) {

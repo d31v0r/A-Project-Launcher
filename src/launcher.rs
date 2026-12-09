@@ -477,6 +477,20 @@ pub fn close_to_tray_enabled() -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRequestAction {
+    HideToTray,
+    ExitApp,
+}
+
+pub fn close_request_action(close_to_tray: bool) -> CloseRequestAction {
+    if close_to_tray {
+        CloseRequestAction::HideToTray
+    } else {
+        CloseRequestAction::ExitApp
+    }
+}
+
 pub fn updater_endpoint() -> Result<String> {
     let endpoint = DEFAULT_UPDATER_ENDPOINT.trim();
     if is_placeholder_url(endpoint) {
@@ -858,9 +872,9 @@ pub fn open_https_url(raw_url: &str) -> Result<()> {
         bail!("Внешняя ссылка содержит недопустимые символы.");
     }
     // rundll32 avoids cmd.exe metacharacter splitting on &, |, etc.
-    let mut open_url = Command::new("rundll32");
-    open_url.args(["url.dll,FileProtocolHandler", url]);
-    hide_console(&mut open_url)
+    // Do not use CREATE_NO_WINDOW here: it can prevent the URL handler from opening.
+    Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
         .spawn()
         .with_context(|| format!("Не удалось открыть ссылку {url}"))?;
     Ok(())
@@ -3389,8 +3403,9 @@ mod tests {
         load_managed_files_state, normalize_build_manifest, parse_verified_json_with_key,
         normalize_build_entry, normalize_catalog, valid_username, validate_build_id,
         validate_build_manifest, validate_https_url, validate_managed_path, validate_news_feed,
-        validate_remote_catalog, verify_ed25519_payload, BuildCatalog, BuildEntry, BuildManifest,
-        LauncherConfig, LoaderManifest, NewsFeedDocument, NewsFeedEntry, MAX_NEWS_TITLE_CHARS,
+        validate_remote_catalog, verify_ed25519_payload, write_json_atomic, BuildCatalog,
+        BuildEntry, BuildManifest, LauncherConfig, LoaderManifest, NewsFeedDocument, NewsFeedEntry,
+        MAX_NEWS_TITLE_CHARS,
     };
     use ed25519_dalek::{Signer, SigningKey};
     use std::fs;
@@ -3566,6 +3581,42 @@ mod tests {
         assert!(!config.fullscreen);
         assert!(config.close_to_tray);
         assert!(config.hide_on_game_launch);
+    }
+
+    #[test]
+    fn close_request_exits_when_tray_mode_disabled() {
+        assert_eq!(
+            super::close_request_action(true),
+            super::CloseRequestAction::HideToTray
+        );
+        assert_eq!(
+            super::close_request_action(false),
+            super::CloseRequestAction::ExitApp
+        );
+    }
+
+    #[test]
+    fn close_to_tray_false_survives_config_roundtrip() {
+        let root = std::env::temp_dir().join(format!(
+            "aproject-tray-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let config_path = root.join("config.json");
+        let mut config = LauncherConfig::default();
+        config.close_to_tray = false;
+        config.hide_on_game_launch = true;
+        write_json_atomic(&config_path, &config).unwrap();
+        let loaded: LauncherConfig = serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert!(!loaded.close_to_tray);
+        assert_eq!(
+            super::close_request_action(loaded.close_to_tray),
+            super::CloseRequestAction::ExitApp
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

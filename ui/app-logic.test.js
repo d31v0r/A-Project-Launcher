@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  DISCORD_LOGIN_BUTTON_LABEL,
   UI_BOOT_SEQUENCE,
   catalogErrorKeepsBuilds,
   catalogRefreshErrorToast,
+  closeButtonTitle,
+  closeWindowAction,
+  discordLoginButtonLabel,
   isAuthGateLocked,
   runUiBootSequence,
+  trayToggleMustPersistImmediately,
   validateStartGame
 } from "./app-logic.js";
 
@@ -71,6 +76,20 @@ describe("start game validation", () => {
         selectedBuildId: "main"
       })
     ).toEqual({ ok: true, username: "Good_Nick" });
+  });
+});
+
+describe("login and tray UX contracts", () => {
+  it("keeps short login label", () => {
+    expect(DISCORD_LOGIN_BUTTON_LABEL).toBe("Войти");
+    expect(discordLoginButtonLabel(false)).toBe("Войти");
+  });
+
+  it("maps tray toggle to hide or quit", () => {
+    expect(closeWindowAction(true)).toBe("hide-to-tray");
+    expect(closeWindowAction(false)).toBe("quit-app");
+    expect(closeButtonTitle(false)).toBe("Закрыть");
+    expect(trayToggleMustPersistImmediately()).toBe(true);
   });
 });
 

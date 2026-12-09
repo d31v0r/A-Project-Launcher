@@ -5,8 +5,6 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,17 +21,6 @@ const TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
 const REVOKE_URL: &str = "https://discord.com/api/oauth2/token/revoke";
 const USER_URL: &str = "https://discord.com/api/users/@me";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(180);
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn hide_console(command: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
 
 static LOGIN_LOCK: Mutex<()> = Mutex::new(());
 static PENDING_LOGIN: Mutex<Option<PendingLogin>> = Mutex::new(None);
@@ -625,9 +612,8 @@ fn open_browser(url: &str) -> Result<()> {
     if url.bytes().any(|byte| matches!(byte, b'"' | b'\n' | b'\r' | 0)) {
         bail!("OAuth URL содержит недопустимые символы");
     }
-    let mut open_browser = Command::new("rundll32");
-    open_browser.args(["url.dll,FileProtocolHandler", url]);
-    hide_console(&mut open_browser)
+    Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
         .spawn()
         .context("Не удалось открыть браузер для Discord")?;
     Ok(())

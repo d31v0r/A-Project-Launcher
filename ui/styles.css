@@ -94,30 +94,12 @@ textarea::placeholder {
 }
 
 * {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(234, 177, 45, .45) rgba(255, 255, 255, .06);
+  scrollbar-width: none;
 }
 *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-*::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, .04);
-  border-radius: 999px;
-}
-*::-webkit-scrollbar-thumb {
-  background: rgba(234, 177, 45, .42);
-  border: 2px solid transparent;
-  border-radius: 999px;
-  background-clip: padding-box;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background: rgba(245, 195, 75, .7);
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-*::-webkit-scrollbar-corner {
-  background: transparent;
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 input[type="number"] {

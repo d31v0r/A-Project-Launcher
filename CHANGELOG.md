@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.16
+
+- Discord login: classic script вместо ES module; rundll32 без CREATE_NO_WINDOW; кнопка «Войти».
+- Трей: тумблер сохраняется сразу; при выключении крестик полностью закрывает лаунчер.
+- Скрыт scrollbar; user-flow регрессии на login/tray.
+
 ## 0.5.15
 
 - Каталог и новости: кэш только после ошибки сети (не bypass).
