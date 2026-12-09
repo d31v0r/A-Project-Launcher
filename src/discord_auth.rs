@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,8 +20,20 @@ pub const DEEP_LINK_SCHEME: &str = "a-project-launcher";
 pub const REDIRECT_URI: &str = "a-project-launcher://callback";
 const AUTHORIZE_URL: &str = "https://discord.com/api/oauth2/authorize";
 const TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
+const REVOKE_URL: &str = "https://discord.com/api/oauth2/token/revoke";
 const USER_URL: &str = "https://discord.com/api/users/@me";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(180);
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn hide_console(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 static LOGIN_LOCK: Mutex<()> = Mutex::new(());
 static PENDING_LOGIN: Mutex<Option<PendingLogin>> = Mutex::new(None);
@@ -91,6 +105,12 @@ pub fn get_discord_auth_status() -> Result<DiscordAuthStatus> {
 
 pub fn logout_discord() -> Result<DiscordAuthStatus> {
     let path = session_path()?;
+    if let Ok(Some(session)) = load_session() {
+        let _ = revoke_discord_token(&session.access_token, "access_token");
+        if !session.refresh_token.trim().is_empty() {
+            let _ = revoke_discord_token(&session.refresh_token, "refresh_token");
+        }
+    }
     if path.exists() {
         fs::remove_file(&path)
             .with_context(|| format!("Не удалось удалить {}", path.display()))?;
@@ -168,7 +188,14 @@ pub fn require_discord_minecraft_username() -> Result<String> {
     Ok(session.minecraft_username)
 }
 
-fn try_handle_oauth_callback(url: &Url) -> Option<Result<DiscordAuthStatus>> {
+#[derive(Debug, PartialEq, Eq)]
+enum OAuthCallbackKind {
+    Denied { description: String },
+    Authorized { code: String, state: String },
+    Malformed,
+}
+
+fn classify_oauth_callback(url: &Url) -> Option<OAuthCallbackKind> {
     if url.scheme() != DEEP_LINK_SCHEME {
         return None;
     }
@@ -183,12 +210,32 @@ fn try_handle_oauth_callback(url: &Url) -> Option<Result<DiscordAuthStatus>> {
             .map(|value| value.as_ref())
             .unwrap_or(error.as_ref())
             .to_string();
-        return Some(finish_pending(Err(anyhow!("Discord отклонил вход: {description}"))));
+        return Some(OAuthCallbackKind::Denied { description });
     }
 
-    let code = params.get("code").map(|value| value.as_ref().to_string())?;
-    let returned_state = params.get("state").map(|value| value.as_ref().to_string())?;
-    Some(complete_oauth_exchange(code, returned_state))
+    match (
+        params.get("code").map(|value| value.as_ref().to_string()),
+        params.get("state").map(|value| value.as_ref().to_string()),
+    ) {
+        (Some(code), Some(state)) if !code.is_empty() && !state.is_empty() => {
+            Some(OAuthCallbackKind::Authorized { code, state })
+        }
+        _ => Some(OAuthCallbackKind::Malformed),
+    }
+}
+
+fn try_handle_oauth_callback(url: &Url) -> Option<Result<DiscordAuthStatus>> {
+    match classify_oauth_callback(url)? {
+        OAuthCallbackKind::Denied { description } => {
+            Some(finish_pending(Err(anyhow!("Discord отклонил вход: {description}"))))
+        }
+        OAuthCallbackKind::Authorized { code, state } => {
+            Some(complete_oauth_exchange(code, state))
+        }
+        OAuthCallbackKind::Malformed => Some(finish_pending(Err(anyhow!(
+            "Discord callback без code/state. Повтори вход."
+        )))),
+    }
 }
 
 fn complete_oauth_exchange(code: String, returned_state: String) -> Result<DiscordAuthStatus> {
@@ -375,13 +422,20 @@ fn load_session_refreshed() -> Result<Option<DiscordSessionFile>> {
         }
         UserProbe::Revoked => {
             if try_refresh_session(&mut session)? {
-                match probe_discord_user(&session.access_token) {
-                    UserProbe::Valid(user) => {
-                        apply_user_to_session(&mut session, user);
+                let probe = probe_discord_user(&session.access_token);
+                match post_refresh_probe_action(&probe) {
+                    PostRefreshProbeAction::ApplyUser => {
+                        if let UserProbe::Valid(user) = probe {
+                            apply_user_to_session(&mut session, user);
+                        }
                         save_session(&session)?;
                         Ok(Some(session))
                     }
-                    UserProbe::Revoked | UserProbe::Transient(_) => {
+                    PostRefreshProbeAction::KeepSession => {
+                        save_session(&session)?;
+                        Ok(Some(session))
+                    }
+                    PostRefreshProbeAction::Logout => {
                         let _ = logout_discord();
                         Ok(None)
                     }
@@ -496,6 +550,46 @@ fn refresh_tokens(refresh_token: &str) -> Result<TokenResponse> {
     parse_token_response(response)
 }
 
+fn revoke_discord_token(token: &str, token_type_hint: &str) -> Result<()> {
+    if token.trim().is_empty() || DISCORD_CLIENT_ID.trim().is_empty() {
+        return Ok(());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("Не удалось создать HTTP-клиент Discord revoke")?;
+    let response = client
+        .post(REVOKE_URL)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&[
+            ("client_id", DISCORD_CLIENT_ID.trim()),
+            ("token", token),
+            ("token_type_hint", token_type_hint),
+        ])
+        .send()
+        .context("Не удалось отозвать Discord token")?;
+    let status = response.status();
+    if !(status.is_success() || status.as_u16() == 401) {
+        bail!("Discord revoke вернул HTTP {status}");
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PostRefreshProbeAction {
+    ApplyUser,
+    KeepSession,
+    Logout,
+}
+
+fn post_refresh_probe_action(probe: &UserProbe) -> PostRefreshProbeAction {
+    match probe {
+        UserProbe::Valid(_) => PostRefreshProbeAction::ApplyUser,
+        UserProbe::Transient(_) => PostRefreshProbeAction::KeepSession,
+        UserProbe::Revoked => PostRefreshProbeAction::Logout,
+    }
+}
+
 fn parse_token_response(response: reqwest::blocking::Response) -> Result<TokenResponse> {
     let status = response.status();
     let tokens = response
@@ -531,8 +625,9 @@ fn open_browser(url: &str) -> Result<()> {
     if url.bytes().any(|byte| matches!(byte, b'"' | b'\n' | b'\r' | 0)) {
         bail!("OAuth URL содержит недопустимые символы");
     }
-    Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
+    let mut open_browser = Command::new("rundll32");
+    open_browser.args(["url.dll,FileProtocolHandler", url]);
+    hide_console(&mut open_browser)
         .spawn()
         .context("Не удалось открыть браузер для Discord")?;
     Ok(())
@@ -638,4 +733,101 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn base64url_and_pkce_challenge_match_known_vector() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = code_challenge_s256(verifier);
+        assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(base64url_nopad(&[0xfb, 0xff, 0xbf]), "-_-_");
+    }
+
+    #[test]
+    fn minecraft_username_sanitizes_unicode_and_length() {
+        let long = DiscordUser {
+            id: "123456789012345678".to_string(),
+            username: "short".to_string(),
+            global_name: Some("Игрок Name!! With Spaces And Extra".to_string()),
+            avatar: None,
+        };
+        let nick = minecraft_username_from_discord(&long);
+        assert!(nick.len() <= 16);
+        assert!(nick.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
+
+        let empty_global = DiscordUser {
+            id: "9999".to_string(),
+            username: "ab".to_string(),
+            global_name: Some("   ".to_string()),
+            avatar: None,
+        };
+        let short_nick = minecraft_username_from_discord(&empty_global);
+        assert!(short_nick.len() >= 3);
+        assert!(short_nick.len() <= 16);
+    }
+
+    #[test]
+    fn oauth_callback_classification_matrix() {
+        assert!(classify_oauth_callback(&Url::parse("https://example.com/x").unwrap()).is_none());
+        assert!(classify_oauth_callback(
+            &Url::parse("a-project-launcher://other?code=1&state=2").unwrap()
+        )
+        .is_none());
+
+        assert_eq!(
+            classify_oauth_callback(
+                &Url::parse("a-project-launcher://callback?error=access_denied&error_description=nope")
+                    .unwrap()
+            ),
+            Some(OAuthCallbackKind::Denied {
+                description: "nope".to_string()
+            })
+        );
+        assert_eq!(
+            classify_oauth_callback(
+                &Url::parse("a-project-launcher://callback?code=abc&state=xyz").unwrap()
+            ),
+            Some(OAuthCallbackKind::Authorized {
+                code: "abc".to_string(),
+                state: "xyz".to_string()
+            })
+        );
+        assert_eq!(
+            classify_oauth_callback(&Url::parse("a-project-launcher://callback?code=abc").unwrap()),
+            Some(OAuthCallbackKind::Malformed)
+        );
+    }
+
+    #[test]
+    fn post_refresh_transient_keeps_session_revoked_logs_out() {
+        assert_eq!(
+            post_refresh_probe_action(&UserProbe::Transient(anyhow!("network"))),
+            PostRefreshProbeAction::KeepSession
+        );
+        assert_eq!(
+            post_refresh_probe_action(&UserProbe::Revoked),
+            PostRefreshProbeAction::Logout
+        );
+        assert_eq!(
+            post_refresh_probe_action(&UserProbe::Valid(DiscordUser {
+                id: "1".to_string(),
+                username: "a".to_string(),
+                global_name: None,
+                avatar: None,
+            })),
+            PostRefreshProbeAction::ApplyUser
+        );
+    }
+
+    #[test]
+    fn pkce_digest_uses_sha256_bytes() {
+        let verifier = "test-verifier";
+        let digest = Sha256::digest(verifier.as_bytes());
+        assert_eq!(code_challenge_s256(verifier), base64url_nopad(&digest));
+    }
 }

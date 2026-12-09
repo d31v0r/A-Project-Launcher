@@ -1,3 +1,11 @@
+import {
+  catalogErrorKeepsBuilds,
+  catalogRefreshErrorToast,
+  isAuthGateLocked,
+  runUiBootSequence,
+  validateStartGame
+} from "./app-logic.js";
+
 const previewListeners = Object.create(null);
 const previewState = {
   memory_mb: 6144,
@@ -7,7 +15,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.14",
+  launcher_version: "0.5.15",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -373,11 +381,11 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
     return true;
   } catch (error) {
     const detail = String(error || "неизвестная ошибка");
-    if (builds.length > 0 && forceRemote) {
+    if (catalogErrorKeepsBuilds(builds.length, forceRemote)) {
       renderBuild();
       addLog(`Не удалось обновить каталог. ${detail}`, "error");
       if (showMessage) {
-        showToast(`Не удалось обновить список: ${detail}`, true);
+        showToast(catalogRefreshErrorToast(detail), true);
       }
     } else {
       builds = [];
@@ -437,7 +445,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.14"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.15"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -516,7 +524,7 @@ function applyDiscordStatus(status) {
 
   const configured = !!discordStatus.configured;
   const loggedIn = configured && !!discordStatus.logged_in;
-  const gateLocked = configured && !loggedIn;
+  const gateLocked = isAuthGateLocked(discordStatus);
 
   authGate.hidden = !gateLocked;
   appShell?.classList.toggle("is-auth-locked", gateLocked);
@@ -615,30 +623,30 @@ async function logoutDiscord() {
 }
 
 async function startGame() {
-  if (busy) return;
-  if (discordStatus.configured && !discordStatus.logged_in) {
-    showToast("Сначала войди через Discord.", true);
-    discordLoginButton.focus();
-    return;
-  }
-
-  const username = discordStatus.configured
+  const usernameCandidate = discordStatus.configured
     ? (discordStatus.minecraft_username || "").trim()
     : usernameInput.value.trim();
-  if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
-    showToast(
-      discordStatus.configured
-        ? "Ник из Discord не подходит для Minecraft. Выйди и войди снова."
-        : "Ник должен содержать от 3 до 16 символов.",
-      true
-    );
-    if (!discordStatus.configured) usernameInput.focus();
+  const gate = validateStartGame({
+    busy,
+    discordStatus,
+    username: usernameCandidate,
+    selectedBuildId
+  });
+  if (!gate.ok) {
+    if (gate.reason === "discord-login-required") {
+      showToast("Сначала войди через Discord.", true);
+      discordLoginButton.focus();
+    } else if (gate.reason === "discord-nick-invalid") {
+      showToast("Ник из Discord не подходит для Minecraft. Выйди и войди снова.", true);
+    } else if (gate.reason === "nick-invalid") {
+      showToast("Ник должен содержать от 3 до 16 символов.", true);
+      usernameInput.focus();
+    } else if (gate.reason === "build-required") {
+      showToast("Сначала выбери сборку.", true);
+    }
     return;
   }
-  if (!selectedBuildId) {
-    showToast("Сначала выбери сборку.", true);
-    return;
-  }
+  const username = gate.username;
 
   try {
     setBusy(true);
@@ -840,56 +848,71 @@ async function init() {
     localStorage.removeItem("a-project-username");
   }
 
-  await Promise.all([
-    listen("launcher-progress", (event) => handleProgress(event.payload)),
-    listen("launcher-error-details", (event) => {
-      $("error-detail-text").textContent = event.payload || "Дополнительная информация отсутствует.";
-    }),
-    listen("launcher-update-progress", (event) => {
-      const data = event.payload || {};
-      downloadedUpdateBytes += Number(data.chunk_length || 0);
-      if (data.content_length) {
-        const percent = Math.min(100, Math.round(downloadedUpdateBytes / data.content_length * 100));
-        $("update-title").textContent = `Загрузка обновления… ${percent}%`;
+  await runUiBootSequence({
+    "launcher-listeners": async () => {
+      await Promise.all([
+        listen("launcher-progress", (event) => handleProgress(event.payload)),
+        listen("launcher-error-details", (event) => {
+          $("error-detail-text").textContent = event.payload || "Дополнительная информация отсутствует.";
+        }),
+        listen("launcher-update-progress", (event) => {
+          const data = event.payload || {};
+          downloadedUpdateBytes += Number(data.chunk_length || 0);
+          if (data.content_length) {
+            const percent = Math.min(100, Math.round(downloadedUpdateBytes / data.content_length * 100));
+            $("update-title").textContent = `Загрузка обновления… ${percent}%`;
+          }
+        })
+      ]);
+    },
+    "discord-listeners": async () => {
+      await listen("discord-auth-changed", (event) => {
+        discordLoginPending = false;
+        applyDiscordStatus(event.payload);
+        showToast("Вход через Discord выполнен.");
+        addLog(`Discord: ${event.payload?.minecraft_username || event.payload?.username || "ok"}`);
+      });
+      await listen("discord-auth-error", (event) => {
+        discordLoginPending = false;
+        applyDiscordStatus({ ...discordStatus, logged_in: false });
+        const message = event.payload?.message || "Discord-вход не удался.";
+        showToast(String(message), true);
+        addLog(`Discord-вход не удался. ${message}`, "error");
+      });
+    },
+    loadSettings: async () => {
+      try {
+        await loadSettings();
+      } catch (error) {
+        addLog(`Ошибка инициализации. ${error}`, "error");
       }
-    })
-  ]);
-
-  try {
-    await loadSettings();
-    await loadBuildCatalog(false);
-    void loadBuildCatalog(false, true).catch(() => undefined);
-  } catch (error) {
-    addLog(`Ошибка инициализации. ${error}`, "error");
-  }
-
-  try {
-    await refreshDiscordAuth();
-  } catch (error) {
-    applyDiscordStatus({
-      configured: false,
-      logged_in: false,
-      discord_id: null,
-      username: null,
-      global_name: null,
-      avatar_url: null,
-      minecraft_username: null
-    });
-    console.warn("Could not read Discord auth status", error);
-  }
-
-  await listen("discord-auth-changed", (event) => {
-    discordLoginPending = false;
-    applyDiscordStatus(event.payload);
-    showToast("Вход через Discord выполнен.");
-    addLog(`Discord: ${event.payload?.minecraft_username || event.payload?.username || "ok"}`);
-  });
-  await listen("discord-auth-error", (event) => {
-    discordLoginPending = false;
-    applyDiscordStatus({ ...discordStatus, logged_in: false });
-    const message = event.payload?.message || "Discord-вход не удался.";
-    showToast(String(message), true);
-    addLog(`Discord-вход не удался. ${message}`, "error");
+    },
+    loadCatalog: async () => {
+      try {
+        await loadBuildCatalog(false);
+        void loadBuildCatalog(false, true).catch((error) => {
+          addLog(`Фоновое обновление каталога не удалось. ${error}`, "error");
+        });
+      } catch (error) {
+        addLog(`Ошибка инициализации. ${error}`, "error");
+      }
+    },
+    refreshDiscordAuth: async () => {
+      try {
+        await refreshDiscordAuth();
+      } catch (error) {
+        applyDiscordStatus({
+          configured: false,
+          logged_in: false,
+          discord_id: null,
+          username: null,
+          global_name: null,
+          avatar_url: null,
+          minecraft_username: null
+        });
+        console.warn("Could not read Discord auth status", error);
+      }
+    }
   });
 
   startDiscordSessionWatch();

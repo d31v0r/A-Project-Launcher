@@ -858,8 +858,9 @@ pub fn open_https_url(raw_url: &str) -> Result<()> {
         bail!("Внешняя ссылка содержит недопустимые символы.");
     }
     // rundll32 avoids cmd.exe metacharacter splitting on &, |, etc.
-    Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
+    let mut open_url = Command::new("rundll32");
+    open_url.args(["url.dll,FileProtocolHandler", url]);
+    hide_console(&mut open_url)
         .spawn()
         .with_context(|| format!("Не удалось открыть ссылку {url}"))?;
     Ok(())
@@ -867,8 +868,9 @@ pub fn open_https_url(raw_url: &str) -> Result<()> {
 
 fn open_path_in_explorer(path: &Path) -> Result<()> {
     if path.is_file() {
-        Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+        let mut select_file = Command::new("explorer");
+        select_file.arg(format!("/select,{}", path.display()));
+        hide_console(&mut select_file)
             .spawn()
             .with_context(|| format!("Не удалось открыть {}", path.display()))?;
         return Ok(());
@@ -883,8 +885,9 @@ fn open_path_in_explorer(path: &Path) -> Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| anyhow!("Некорректный путь журнала {}", path.display()))?;
-        Command::new("explorer")
-            .arg(parent)
+        let mut open_parent = Command::new("explorer");
+        open_parent.arg(parent);
+        hide_console(&mut open_parent)
             .spawn()
             .with_context(|| format!("Не удалось открыть {}", parent.display()))?;
         return Ok(());
@@ -896,8 +899,9 @@ fn open_path_in_explorer(path: &Path) -> Result<()> {
     } else if !path.is_dir() {
         bail!("{} существует и не является папкой.", path.display());
     }
-    Command::new("explorer")
-        .arg(path)
+    let mut open_dir = Command::new("explorer");
+    open_dir.arg(path);
+    hide_console(&mut open_dir)
         .spawn()
         .with_context(|| format!("Не удалось открыть {}", path.display()))?;
     Ok(())
@@ -1180,16 +1184,6 @@ fn load_catalog(
 
     validate_https_url(DEFAULT_CATALOG_URL, "Каталог сборок")?;
     let cache_path = paths.cache.join("catalog-cache.json");
-    // Startup/launch: serve verified cache first. Manual refresh bypasses this.
-    if allow_cache_fallback {
-        if let Some(mut cached_catalog) = read_verified_catalog_cache(&cache_path) {
-            normalize_catalog(&mut cached_catalog);
-            return Ok((
-                cached_catalog,
-                "Локальный кэш · подпись проверена".to_string(),
-            ));
-        }
-    }
 
     let client = http_client()?;
     let remote_result =
@@ -1269,14 +1263,6 @@ fn load_news_feed(
     }
 
     validate_https_url(DEFAULT_NEWS_URL, "Лента новостей")?;
-    if allow_cache_fallback {
-        if let Some(cached) = read_verified_news_cache(cache_path) {
-            return Ok((
-                cached,
-                "Локальный кэш · подпись проверена".to_string(),
-            ));
-        }
-    }
 
     let client = http_client()?;
     let remote_result =
@@ -2299,6 +2285,18 @@ struct PendingManagedDownload {
     path_key: String,
 }
 
+fn on_disk_managed_hash(destination: &Path) -> Result<Option<String>> {
+    if !destination.is_file() {
+        Ok(None)
+    } else {
+        Ok(Some(sha256_file(destination)?))
+    }
+}
+
+fn needs_managed_redownload(current_hash: Option<&str>, expected_sha256: &str) -> bool {
+    current_hash != Some(expected_sha256)
+}
+
 fn sync_manifest_files(
     files: &[ManagedFile],
     instance: &InstancePaths,
@@ -2352,15 +2350,8 @@ fn sync_manifest_files(
         let destination = instance.game.join(&relative);
         let expected = file.sha256.to_ascii_lowercase();
         let path_key = file.path.to_ascii_lowercase();
-        let current_hash = if !destination.is_file() {
-            None
-        } else if old_map.get(&path_key).is_some_and(|known| known == &expected) {
-            // Previous successful sync recorded this exact hash for the path.
-            Some(expected.clone())
-        } else {
-            Some(sha256_file(&destination)?)
-        };
-        if current_hash.as_deref() == Some(expected.as_str()) {
+        let current_hash = on_disk_managed_hash(&destination)?;
+        if !needs_managed_redownload(current_hash.as_deref(), &expected) {
             continue;
         }
         pending.push(PendingManagedDownload {
@@ -3895,5 +3886,36 @@ mod tests {
             "AppleSkin forge 1.20.1"
         );
         assert_eq!(super::display_mod_name("example_mod.JAR"), "example mod");
+    }
+
+    #[test]
+    fn on_disk_hash_detects_tampered_file_even_when_state_matches() {
+        let root = std::env::temp_dir().join(format!(
+            "aproject-hash-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let jar = root.join("mods").join("jei.jar");
+        fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        fs::write(&jar, b"tampered-bytes").unwrap();
+
+        let expected = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let current = super::on_disk_managed_hash(&jar).unwrap();
+        assert!(super::needs_managed_redownload(
+            current.as_deref(),
+            expected
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn needs_managed_redownload_skips_only_exact_hash_match() {
+        let hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        assert!(!super::needs_managed_redownload(Some(hash), hash));
+        assert!(super::needs_managed_redownload(None, hash));
+        assert!(super::needs_managed_redownload(Some("cc"), hash));
     }
 }

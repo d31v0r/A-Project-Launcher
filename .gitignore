@@ -1,4 +1,8 @@
 
+# Node / UI tests
+/node_modules/
+package-lock.json.bak
+
 # Rust build artifacts
 /target/
 **/target/

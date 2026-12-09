@@ -22,6 +22,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -50,6 +56,9 @@ jobs:
           if ($confPub.Trim() -ne $envPub) {
             throw "TAURI_UPDATER_PUBLIC_KEY does not match tauri.conf.json plugins.updater.pubkey. Update verification would fail for players."
           }
+
+      - name: Run UI user-flow tests
+        run: npm ci && npm test
 
       - name: Run Rust tests
         run: cargo test --all-targets --features distribution-tools

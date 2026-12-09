@@ -23,6 +23,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -35,6 +41,9 @@ jobs:
           } elseif ($key -notmatch '^[0-9a-fA-F]{64}$') {
             throw "APROJECT_DISTRIBUTION_PUBLIC_KEY must be exactly 64 hex characters."
           }
+
+      - name: Run UI user-flow tests
+        run: npm ci && npm test
 
       - name: Run Rust tests
         run: cargo test --all-targets --features distribution-tools
