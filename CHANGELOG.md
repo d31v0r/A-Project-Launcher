@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Правовые страницы для Discord: https://codexdev.ru/legal/ (условия и конфиденциальность).
+
 ## 0.5.19
 
 - Rich Presence: кнопки «Присоединиться» / «Разработчик»; large_image asset key `icon`.
