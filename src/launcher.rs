@@ -5,14 +5,14 @@ use mc_launcher_core::prelude::*;
 use reqwest::blocking::Client;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, Mutex, OnceLock,
 };
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -47,6 +47,8 @@ const MAX_NEWS_BODY_CHARS: usize = 4_000;
 const MAX_NEWS_AUTHOR_CHARS: usize = 64;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
+const SYNC_DOWNLOAD_WORKERS: usize = 4;
+const SHA256_READ_BUFFER: usize = 256 * 1024;
 const ADOPTIUM_JRE_URL_TEMPLATE: &str = "https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1929,7 +1931,7 @@ fn ensure_forge_installer(
     );
     emit_progress(app, "forge", "Скачиваем установщик Forge…", 64, "running");
     let client = http_client()?;
-    let bytes = download_bytes_limited(&client, &url, MAX_DOWNLOAD_BYTES, "Forge installer")?;
+    let bytes = download_bytes_limited(client, &url, MAX_DOWNLOAD_BYTES, "Forge installer")?;
     validate_forge_installer_bytes(&bytes)
         .context("Forge Maven вернул архив без обязательного install_profile.json")?;
     atomic_write(&installer_path, &bytes)
@@ -2039,6 +2041,17 @@ fn run_forge_installer(
     Ok(())
 }
 
+#[derive(Clone)]
+struct PendingManagedDownload {
+    path: String,
+    url: String,
+    expected: String,
+    relative: PathBuf,
+    destination: PathBuf,
+    current_hash: Option<String>,
+    path_key: String,
+}
+
 fn sync_manifest_files(
     files: &[ManagedFile],
     instance: &InstancePaths,
@@ -2086,11 +2099,12 @@ fn sync_manifest_files(
         })
         .collect();
 
-    let client = http_client()?;
-    for (index, file) in files.iter().enumerate() {
+    let mut pending = Vec::new();
+    for file in files {
         let relative = validate_managed_path(&file.path)?;
         let destination = instance.game.join(&relative);
         let expected = file.sha256.to_ascii_lowercase();
+        let path_key = file.path.to_ascii_lowercase();
         let current_hash = if destination.is_file() {
             Some(sha256_file(&destination)?)
         } else {
@@ -2099,38 +2113,39 @@ fn sync_manifest_files(
         if current_hash.as_deref() == Some(expected.as_str()) {
             continue;
         }
+        pending.push(PendingManagedDownload {
+            path: file.path.clone(),
+            url: file.url.clone(),
+            expected,
+            relative,
+            destination,
+            current_hash,
+            path_key,
+        });
+    }
 
-        let percent = 80 + ((index as u16 * 12) / files.len().max(1) as u16) as u8;
+    if !pending.is_empty() {
         emit_progress(
             app,
             "sync",
-            &format!("Обновляем файлы сборки ({}/{})…", index + 1, files.len()),
-            percent,
+            &format!("Скачиваем {} файлов сборки…", pending.len()),
+            81,
             "running",
         );
-        let bytes = download_bytes_limited(&client, &file.url, MAX_DOWNLOAD_BYTES, &file.path)?;
-        let digest = Sha256::digest(&bytes);
-        let actual_hash = encode_hex(&digest[..]);
-        if actual_hash != expected {
-            bail!(
-                "SHA-256 не совпадает для {}. Ожидался {}, получен {}",
-                file.path,
-                expected,
-                actual_hash
-            );
-        }
-
-        if destination.is_file() {
-            let tracked_hash = old_map.get(&file.path.to_ascii_lowercase());
-            let was_locally_modified =
-                tracked_hash.is_some_and(|old| current_hash.as_deref() != Some(old.as_str()));
-            let was_unmanaged = tracked_hash.is_none();
-            if was_locally_modified || was_unmanaged {
-                backup_local_file(&instance.base, &destination, &relative)?;
+        let downloaded = download_managed_files_parallel(app, &pending)?;
+        for (job, bytes) in downloaded {
+            if job.destination.is_file() {
+                let tracked_hash = old_map.get(&job.path_key);
+                let was_locally_modified = tracked_hash
+                    .is_some_and(|old| job.current_hash.as_deref() != Some(old.as_str()));
+                let was_unmanaged = tracked_hash.is_none();
+                if was_locally_modified || was_unmanaged {
+                    backup_local_file(&instance.base, &job.destination, &job.relative)?;
+                }
             }
+            atomic_write(&job.destination, &bytes)
+                .with_context(|| format!("Не удалось сохранить {}", job.path))?;
         }
-        atomic_write(&destination, &bytes)
-            .with_context(|| format!("Не удалось сохранить {}", file.path))?;
     }
 
     // Remove files that were managed by the previous manifest but are no longer
@@ -2161,6 +2176,123 @@ fn sync_manifest_files(
     )?;
     emit_progress(app, "sync", "Сборка синхронизирована.", 94, "running");
     Ok(())
+}
+
+fn download_managed_files_parallel(
+    app: &AppHandle,
+    pending: &[PendingManagedDownload],
+) -> Result<Vec<(PendingManagedDownload, Vec<u8>)>> {
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    if pending.len() == 1 {
+        let job = &pending[0];
+        let client = http_client()?;
+        let bytes = download_bytes_limited(client, &job.url, MAX_DOWNLOAD_BYTES, &job.path)?;
+        let actual_hash = encode_hex(&Sha256::digest(&bytes)[..]);
+        if actual_hash != job.expected {
+            bail!(
+                "SHA-256 не совпадает для {}. Ожидался {}, получен {}",
+                job.path,
+                job.expected,
+                actual_hash
+            );
+        }
+        return Ok(vec![(
+            PendingManagedDownload {
+                path: job.path.clone(),
+                url: job.url.clone(),
+                expected: job.expected.clone(),
+                relative: job.relative.clone(),
+                destination: job.destination.clone(),
+                current_hash: job.current_hash.clone(),
+                path_key: job.path_key.clone(),
+            },
+            bytes,
+        )]);
+    }
+
+    let total = pending.len();
+    let queue = Arc::new(Mutex::new(pending.iter().cloned().collect::<VecDeque<_>>()));
+    let completed = Arc::new(AtomicUsize::new(0));
+    let results = Arc::new(Mutex::new(Vec::with_capacity(total)));
+    let first_error = Arc::new(Mutex::new(None::<anyhow::Error>));
+    let workers = SYNC_DOWNLOAD_WORKERS.min(total);
+
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = Arc::clone(&queue);
+            let completed = Arc::clone(&completed);
+            let results = Arc::clone(&results);
+            let first_error = Arc::clone(&first_error);
+            let app = app.clone();
+            scope.spawn(move || {
+                let Ok(client) = http_client() else {
+                    let mut slot = first_error.lock().expect("download error mutex");
+                    if slot.is_none() {
+                        *slot = Some(anyhow!("Не удалось создать HTTP-клиент"));
+                    }
+                    return;
+                };
+                loop {
+                    if first_error.lock().expect("download error mutex").is_some() {
+                        break;
+                    }
+                    let job = {
+                        let mut guard = queue.lock().expect("download queue mutex");
+                        guard.pop_front()
+                    };
+                    let Some(job) = job else { break };
+                    let download = (|| -> Result<Vec<u8>> {
+                        let bytes =
+                            download_bytes_limited(client, &job.url, MAX_DOWNLOAD_BYTES, &job.path)?;
+                        let actual_hash = encode_hex(&Sha256::digest(&bytes)[..]);
+                        if actual_hash != job.expected {
+                            bail!(
+                                "SHA-256 не совпадает для {}. Ожидался {}, получен {}",
+                                job.path,
+                                job.expected,
+                                actual_hash
+                            );
+                        }
+                        Ok(bytes)
+                    })();
+                    match download {
+                        Ok(bytes) => {
+                            let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
+                            let percent =
+                                81 + (((done as u16) * 12) / total.max(1) as u16).min(12) as u8;
+                            emit_progress(
+                                &app,
+                                "sync",
+                                &format!("Обновляем файлы сборки ({done}/{total})…"),
+                                percent,
+                                "running",
+                            );
+                            results
+                                .lock()
+                                .expect("download results mutex")
+                                .push((job, bytes));
+                        }
+                        Err(error) => {
+                            let mut slot = first_error.lock().expect("download error mutex");
+                            if slot.is_none() {
+                                *slot = Some(error);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(error) = first_error.lock().expect("download error mutex").take() {
+        return Err(error);
+    }
+    let mut downloaded = std::mem::take(&mut *results.lock().expect("download results mutex"));
+    downloaded.sort_by(|left, right| left.0.path_key.cmp(&right.0.path_key));
+    Ok(downloaded)
 }
 
 fn backup_local_file(instance_root: &Path, source: &Path, relative: &Path) -> Result<()> {
@@ -2317,7 +2449,7 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
     );
     let url = ADOPTIUM_JRE_URL_TEMPLATE.replace("{major}", &major.to_string());
     let client = http_client()?;
-    let archive_bytes = download_bytes_limited(&client, &url, MAX_DOWNLOAD_BYTES, "архив Java")?;
+    let archive_bytes = download_bytes_limited(client, &url, MAX_DOWNLOAD_BYTES, "архив Java")?;
 
     let parent = java_root
         .parent()
@@ -2477,6 +2609,7 @@ fn verify_java_runtime(java_exe: &Path, expected_major: u8) -> Result<()> {
 fn find_java_exe(root: &Path) -> Option<PathBuf> {
     WalkDir::new(root)
         .follow_links(false)
+        .max_depth(8)
         .into_iter()
         .filter_map(std::result::Result::ok)
         .find(|entry| {
@@ -2505,11 +2638,12 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(SHA256_READ_BUFFER, file);
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; SHA256_READ_BUFFER];
     loop {
-        let count = file.read(&mut buffer)?;
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -2519,11 +2653,18 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(encode_hex(&digest[..]))
 }
 
-fn http_client() -> Result<Client> {
-    Ok(Client::builder()
+fn http_client() -> Result<&'static Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let built = Client::builder()
         .user_agent(concat!("A-Project-Launcher/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(600))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_nodelay(true)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.error(anyhow!("Слишком много HTTP-редиректов"));
@@ -2533,7 +2674,9 @@ fn http_client() -> Result<Client> {
             }
             attempt.follow()
         }))
-        .build()?)
+        .build()
+        .map_err(|error| anyhow!("Не удалось создать HTTP-клиент: {error}"))?;
+    Ok(CLIENT.get_or_init(|| built))
 }
 
 fn download_bytes_limited(

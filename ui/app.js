@@ -5,7 +5,7 @@ const previewState = {
   resolution_width: 1280,
   resolution_height: 720,
   fullscreen: false,
-  launcher_version: "0.5.3",
+  launcher_version: "0.5.4",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 
@@ -275,6 +275,7 @@ function renderNews() {
   }
 
   state.textContent = newsSource || "Discord";
+  const fragment = document.createDocumentFragment();
   for (const entry of newsItems) {
     const row = document.createElement("li");
     row.className = "news-item";
@@ -307,8 +308,9 @@ function renderNews() {
       });
       row.append(link);
     }
-    list.append(row);
+    fragment.append(row);
   }
+  list.append(fragment);
 }
 
 async function openHttpsUrl(url) {
@@ -474,6 +476,7 @@ function renderMods() {
   list.replaceChildren();
   $("mods-count").textContent = modsCache.length ? pluralMods(modsCache.length) : "";
 
+  const fragment = document.createDocumentFragment();
   for (const mod of filtered) {
     const row = document.createElement("li");
     row.className = "mod-row";
@@ -487,8 +490,9 @@ function renderMods() {
     filename.textContent = mod.filename || "";
 
     row.append(name, filename);
-    list.append(row);
+    fragment.append(row);
   }
+  list.append(fragment);
 
   if (modsCache.length === 0) {
     $("mods-state").textContent = "В манифесте этой сборки нет файлов в mods/.";
@@ -540,7 +544,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.3"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.4"}`;
   $("memory-range").value = Math.max(2, Math.min(12, Math.round((settings.memory_mb || 6144) / 1024)));
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -743,6 +747,7 @@ function renderServiceBuilds() {
     ? `${localBuildStatuses.length}`
     : "";
 
+  const fragment = document.createDocumentFragment();
   for (const build of localBuildStatuses) {
     const row = document.createElement("button");
     row.type = "button";
@@ -774,8 +779,9 @@ function renderServiceBuilds() {
       renderServiceBuilds();
       void runDiagnostics(false);
     });
-    list.append(row);
+    fragment.append(row);
   }
+  list.append(fragment);
 
   if (localBuildStatuses.length === 0) {
     $("diagnostics-note").textContent = "Каталог пуст или недоступен. Сначала обнови сборки на экране Игра.";
@@ -913,18 +919,20 @@ async function init() {
     localStorage.removeItem("a-project-username");
   }
 
-  await listen("launcher-progress", (event) => handleProgress(event.payload));
-  await listen("launcher-error-details", (event) => {
-    $("error-detail-text").textContent = event.payload || "Дополнительная информация отсутствует.";
-  });
-  await listen("launcher-update-progress", (event) => {
-    const data = event.payload || {};
-    downloadedUpdateBytes += Number(data.chunk_length || 0);
-    if (data.content_length) {
-      const percent = Math.min(100, Math.round(downloadedUpdateBytes / data.content_length * 100));
-      $("update-title").textContent = `Загрузка обновления… ${percent}%`;
-    }
-  });
+  await Promise.all([
+    listen("launcher-progress", (event) => handleProgress(event.payload)),
+    listen("launcher-error-details", (event) => {
+      $("error-detail-text").textContent = event.payload || "Дополнительная информация отсутствует.";
+    }),
+    listen("launcher-update-progress", (event) => {
+      const data = event.payload || {};
+      downloadedUpdateBytes += Number(data.chunk_length || 0);
+      if (data.content_length) {
+        const percent = Math.min(100, Math.round(downloadedUpdateBytes / data.content_length * 100));
+        $("update-title").textContent = `Загрузка обновления… ${percent}%`;
+      }
+    })
+  ]);
 
   try {
     await loadSettings();
@@ -959,7 +967,11 @@ async function init() {
   buildSelect.addEventListener("change", chooseBuild);
   playButton.addEventListener("click", startGame);
   usernameInput.addEventListener("keydown", (event) => { if (event.key === "Enter") startGame(); });
-  $("mod-search").addEventListener("input", renderMods);
+  let modSearchTimer = 0;
+  $("mod-search").addEventListener("input", () => {
+    window.clearTimeout(modSearchTimer);
+    modSearchTimer = window.setTimeout(renderMods, 80);
+  });
   $("memory-range").addEventListener("input", renderMemoryValue);
   $("custom-resolution").addEventListener("change", renderResolutionState);
   $("save-settings").addEventListener("click", saveSettings);
