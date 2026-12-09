@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 0.5.20
+
+- Updater: CI переписывает `latest.json` на публичные `github.com/.../releases/download/...` URL (фикс 403 от api.github.com).
 - Правовые страницы для Discord: https://codexdev.ru/legal/ (условия и конфиденциальность).
 
 ## 0.5.19

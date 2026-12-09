@@ -80,3 +80,49 @@ jobs:
           args: --bundles nsis
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
+
+      - name: Rewrite updater JSON to public GitHub download URLs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $repo = $env:GITHUB_REPOSITORY
+          $tmp = Join-Path $env:RUNNER_TEMP "latest.json"
+          gh release download $tag -R $repo -p latest.json -O $tmp --clobber
+          $json = Get-Content -LiteralPath $tmp -Raw | ConvertFrom-Json
+          $changed = $false
+          foreach ($platform in @($json.platforms.PSObject.Properties.Name)) {
+            $url = [string]$json.platforms.$platform.url
+            if ($url -match 'https://api\.github\.com/repos/.+/releases/assets/\d+') {
+              $assetName = if ($url -match '/assets/(\d+)$') {
+                $assetId = $Matches[1]
+                $assetMeta = gh api "repos/$repo/releases/assets/$assetId" | ConvertFrom-Json
+                [string]$assetMeta.name
+              } else {
+                throw "Could not parse asset id from updater URL: $url"
+              }
+              if ([string]::IsNullOrWhiteSpace($assetName)) {
+                throw "Could not resolve release asset name for updater URL: $url"
+              }
+              $publicUrl = "https://github.com/$repo/releases/download/$tag/$assetName"
+              $json.platforms.$platform.url = $publicUrl
+              $changed = $true
+              Write-Host "Rewrote $platform -> $publicUrl"
+            }
+          }
+          if (-not $changed) {
+            Write-Host "No api.github.com asset URLs found; latest.json already uses public download links."
+            exit 0
+          }
+          $payload = $json | ConvertTo-Json -Depth 10 -Compress
+          [System.IO.File]::WriteAllText($tmp, $payload)
+          gh release upload $tag -R $repo $tmp --clobber
+          $verify = Invoke-RestMethod "https://github.com/$repo/releases/download/$tag/latest.json"
+          foreach ($platform in @($verify.platforms.PSObject.Properties.Name)) {
+            $url = [string]$verify.platforms.$platform.url
+            if ($url -like 'https://api.github.com/*') {
+              throw "Updater JSON still contains API URL for ${platform}: $url"
+            }
+          }
+          Write-Host "Updater JSON rewritten and verified."

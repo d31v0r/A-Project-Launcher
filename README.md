@@ -2,7 +2,7 @@
 
 Windows x64 Minecraft launcher for the A-Project network. Built with **Rust** and **Tauri 2**. UI stays minimal on purpose.
 
-**Current version:** `0.5.19`  
+**Current version:** `0.5.20`  
 **License:** [MIT](LICENSE)  
 **Homepage:** [codexdev.ru](https://codexdev.ru)  
 **Related repos:** [A-Project-Distribution](https://github.com/d31v0r/A-Project-Distribution) · [A-Project-Admin](https://github.com/d31v0r/A-Project-Admin)
@@ -233,7 +233,7 @@ Release checklist:
 
 1. Bump the same SemVer in `Cargo.toml` and `tauri.conf.json`.
 2. Update `CHANGELOG.md`.
-3. Commit, push, tag (`v0.5.19`), push the tag.
+3. Commit, push, tag (`v0.5.20`), push the tag.
 4. Confirm the Release has NSIS + `.sig` + `latest.json`.
 5. In an already-signed install: **Settings → Check for updates**.
 
