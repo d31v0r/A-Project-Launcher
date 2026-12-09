@@ -279,18 +279,21 @@ describe("discord helpers", () => {
     expect(discordStatusInvoke("logout_discord").command).toBe("logout_discord");
   });
 
-  it("exposes presence without buttons and with developer link text", () => {
+  it("exposes presence buttons, icon key and developer link", () => {
     expect(presenceContract()).toEqual({
-      buttons: [],
+      buttons: [
+        { label: "Присоединиться", url: "https://discord.gg/ks2D7j7295" },
+        { label: "Разработчик", url: "https://codexdev.ru" }
+      ],
       developerUrl: DEVELOPER_URL,
       idleState: PRESENCE_IDLE_STATE,
-      largeImage: PRESENCE_LARGE_IMAGE
+      largeImage: "icon"
     });
     expect(openExternalLinkInvoke(DEVELOPER_URL)).toEqual({
       command: "open_https_url",
       args: { url: "https://codexdev.ru" }
     });
-    expect(PRESENCE_IDLE_STATE).toBe("codexdev.ru");
+    expect(PRESENCE_LARGE_IMAGE).toBe("icon");
   });
 });
 

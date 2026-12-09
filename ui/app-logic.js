@@ -1,9 +1,11 @@
 export const DISCORD_LOGIN_BUTTON_LABEL = "Войти";
 export const DISCORD_LOGIN_PENDING_LABEL = "Ожидание браузера…";
+export const DISCORD_INVITE_URL = "https://discord.gg/ks2D7j7295";
 export const DEVELOPER_URL = "https://codexdev.ru";
-export const PRESENCE_LARGE_IMAGE =
-  "https://raw.githubusercontent.com/d31v0r/A-Project-Launcher/main/icons/icon.png";
-export const PRESENCE_IDLE_STATE = "codexdev.ru";
+export const PRESENCE_JOIN_BUTTON_LABEL = "Присоединиться";
+export const PRESENCE_DEVELOPER_BUTTON_LABEL = "Разработчик";
+export const PRESENCE_LARGE_IMAGE = "icon";
+export const PRESENCE_IDLE_STATE = "Готов к запуску";
 export const SIDEBAR_DEVELOPER_LINK_ID = "developer-link";
 
 export function openExternalLinkInvoke(url) {
@@ -15,7 +17,10 @@ export function openExternalLinkInvoke(url) {
 
 export function presenceContract() {
   return {
-    buttons: [],
+    buttons: [
+      { label: PRESENCE_JOIN_BUTTON_LABEL, url: DISCORD_INVITE_URL },
+      { label: PRESENCE_DEVELOPER_BUTTON_LABEL, url: DEVELOPER_URL }
+    ],
     developerUrl: DEVELOPER_URL,
     idleState: PRESENCE_IDLE_STATE,
     largeImage: PRESENCE_LARGE_IMAGE

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.19
+
+- Rich Presence: кнопки «Присоединиться» / «Разработчик»; large_image asset key `icon`.
+- Обновлены иконки приложения (`icons/icon.png`, `icons/icon.ico`).
+
 ## 0.5.18
 
 - Rich Presence без кнопок: иконка лаунчера + текст `codexdev.ru` (без Discord invite).

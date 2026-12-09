@@ -5,11 +5,14 @@ import { JSDOM } from "jsdom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEVELOPER_URL,
+  DISCORD_INVITE_URL,
   DISCORD_LOGIN_BUTTON_LABEL,
   FORBIDDEN_UNDEFINED_CALLS,
   NAV_BUTTON_IDS,
   openExternalLinkInvoke,
+  PRESENCE_DEVELOPER_BUTTON_LABEL,
   PRESENCE_IDLE_STATE,
+  PRESENCE_JOIN_BUTTON_LABEL,
   PRESENCE_LARGE_IMAGE,
   SIDEBAR_DEVELOPER_LINK_ID,
   PLAY_CONTROL_IDS,
@@ -403,17 +406,17 @@ describe("play / discord / catalog user decisions", () => {
 });
 
 describe("rich presence and public links", () => {
-  it("keeps UI and Rust presence without Discord buttons", () => {
+  it("keeps UI and Rust presence buttons plus icon asset key", () => {
     const presenceRs = readFileSync(join(rootDir, "src", "discord_presence.rs"), "utf8");
     expect(presenceRs).toContain(`"${DEVELOPER_URL}"`);
+    expect(presenceRs).toContain(`"${DISCORD_INVITE_URL}"`);
+    expect(presenceRs).toContain(`"${PRESENCE_JOIN_BUTTON_LABEL}"`);
+    expect(presenceRs).toContain(`"${PRESENCE_DEVELOPER_BUTTON_LABEL}"`);
     expect(presenceRs).toContain(`"${PRESENCE_IDLE_STATE}"`);
-    expect(presenceRs).toContain(PRESENCE_LARGE_IMAGE);
-    expect(presenceRs).not.toContain("https://discord.gg/");
-    expect(presenceRs).not.toContain("append_buttons");
-    expect(presenceRs).not.toContain("Присоединиться");
+    expect(presenceRs).toContain(`PRESENCE_LARGE_IMAGE: &str = "${PRESENCE_LARGE_IMAGE}"`);
+    expect(presenceRs).toContain("append_buttons");
     expect(mainRs).toContain("discord_presence::start()");
     expect(appJsSource).toContain(`url: "${DEVELOPER_URL}"`);
-    expect(appJsSource).not.toContain("discord-community-link");
     expect(indexHtml).not.toContain("discord-community-link");
   });
 
