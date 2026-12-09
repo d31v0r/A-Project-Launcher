@@ -7,7 +7,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.12",
+  launcher_version: "0.5.14",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -372,18 +372,21 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
     if (showMessage) showToast("Список сборок обновлён");
     return true;
   } catch (error) {
+    const detail = String(error || "неизвестная ошибка");
     if (builds.length > 0 && forceRemote) {
       renderBuild();
-      addLog(`Не удалось обновить каталог. ${error}`, "error");
-      if (showMessage) showToast("Не удалось обновить список. Оставлена предыдущая версия.", true);
+      addLog(`Не удалось обновить каталог. ${detail}`, "error");
+      if (showMessage) {
+        showToast(`Не удалось обновить список: ${detail}`, true);
+      }
     } else {
       builds = [];
       selectedBuildId = "";
       renderBuildOptions();
       setBuildSelectDisabled(true);
       renderBuild();
-      addLog(`Не удалось загрузить каталог. ${error}`, "error");
-      if (showMessage) showToast(String(error), true);
+      addLog(`Не удалось загрузить каталог. ${detail}`, "error");
+      if (showMessage) showToast(detail, true);
     }
     return false;
   } finally {
@@ -434,7 +437,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.12"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.14"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;

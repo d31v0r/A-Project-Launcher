@@ -17,10 +17,23 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 use walkdir::WalkDir;
 use zip::ZipArchive;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn hide_console(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 const APP_NAME: &str = "A-Project Launcher";
 const DEFAULT_MINECRAFT_VERSION: &str = "1.20.1";
@@ -500,6 +513,9 @@ pub fn get_build_catalog(force_refresh: bool) -> Result<BuildCatalogResponse> {
     let mut config = load_or_create_config(&paths.config)?;
     let (catalog, source) = load_catalog(&paths, &config, !force_refresh)?;
     validate_catalog(&catalog)?;
+    if force_refresh && source.starts_with("GitHub") {
+        clear_manifest_caches(&paths);
+    }
 
     let selected_exists = catalog
         .builds
@@ -1076,9 +1092,9 @@ pub fn run_launch_pipeline(
         launch.args.push("--fullscreen".to_string());
     }
 
-    let child = Command::new(&launch.executable)
-        .args(&launch.args)
-        .current_dir(&launch.working_dir)
+    let mut game = Command::new(&launch.executable);
+    game.args(&launch.args).current_dir(&launch.working_dir);
+    let child = hide_console(&mut game)
         .spawn()
         .context("Не удалось запустить Java/Minecraft")?;
 
@@ -1392,6 +1408,23 @@ fn validate_news_feed(document: &NewsFeedDocument) -> Result<()> {
     Ok(())
 }
 
+fn clear_manifest_caches(paths: &AppPaths) {
+    let manifests_cache = paths.cache.join("manifests");
+    let Ok(entries) = fs::read_dir(&manifests_cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn load_build_manifest(
     paths: &AppPaths,
     config: &LauncherConfig,
@@ -1409,13 +1442,10 @@ fn load_build_manifest(
         .cache
         .join("manifests")
         .join(format!("{}.json", entry.id));
-    if let Some(manifest) = read_verified_manifest_cache(entry, config, &cache_path) {
-        let catalog_version = entry.version.trim();
-        if catalog_version.is_empty() || manifest.version.trim() == catalog_version {
-            return Ok(manifest);
-        }
-    }
 
+    // Always prefer a fresh signed remote manifest. Cache is only a network fallback.
+    // Matching catalog version alone is not enough: admins often keep version 1.0.0
+    // while adding dependency jars (e.g. JEI + mezz_config).
     let client = http_client()?;
     let remote_result = fetch_signed_json::<BuildManifest>(
         client,
@@ -1430,6 +1460,7 @@ fn load_build_manifest(
             raw_json,
             signature_hex,
         };
+        let _ = fs::create_dir_all(paths.cache.join("manifests"));
         write_json_atomic(&cache_path, &cache)?;
         Ok(manifest)
     });
@@ -2173,13 +2204,15 @@ fn run_forge_installer(
     let logs_dir = app_root.join("logs");
     fs::create_dir_all(&logs_dir).context("Не удалось создать папку журналов")?;
     let launcher_log_path = logs_dir.join("forge-installer.log");
-    let output = Command::new(java_exe)
+    let mut forge_install = Command::new(java_exe);
+    forge_install
         .arg("-jar")
         .arg(installer_path)
         .arg("--debug")
         .arg("--installClient")
         .arg(minecraft_dir)
-        .current_dir(minecraft_dir)
+        .current_dir(minecraft_dir);
+    let output = hide_console(&mut forge_install)
         .output()
         .with_context(|| {
             format!(
@@ -2799,8 +2832,9 @@ fn verify_java_runtime(java_exe: &Path, expected_major: u8) -> Result<()> {
     if !java_exe.is_file() {
         bail!("Исполняемый файл Java не найден: {}", java_exe.display());
     }
-    let output = Command::new(java_exe)
-        .arg("-version")
+    let mut java_version = Command::new(java_exe);
+    java_version.arg("-version");
+    let output = hide_console(&mut java_version)
         .output()
         .with_context(|| format!("Не удалось выполнить {}", java_exe.display()))?;
     if !output.status.success() {
