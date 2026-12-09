@@ -113,17 +113,17 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   position: absolute;
   z-index: -2;
   inset: 0;
-  background-image: url("scene.svg");
+  background-image: url("minecraft-mods-back.webp");
   background-position: center center;
   background-size: cover;
+  background-repeat: no-repeat;
   content: "";
-  opacity: .78;
 }
 .main-shell::after {
   position: absolute;
   z-index: -1;
   inset: 0;
-  background: rgba(5, 11, 8, .68);
+  background: rgba(5, 11, 8, .62);
   content: "";
   pointer-events: none;
 }
