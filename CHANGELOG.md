@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6
+
+- Single-instance: повторный запуск поднимает уже открытое окно вместо второго.
+- Publisher / copyright: `codexdev.ru`.
+
 ## 0.5.5
 
 - Cache-first для каталога/новостей и version-aware кэш манифеста; фоновый silent refresh после старта UI.
