@@ -27,6 +27,8 @@ const previewBuilds = [
     description: "A-Project",
     version: "1.0.0",
     minecraft_version: "1.20.1",
+    loader_type: "forge",
+    loader_version: "47.4.29",
     forge_version: "47.4.29",
     recommended: true
   },
@@ -36,6 +38,8 @@ const previewBuilds = [
     description: "A-Project",
     version: "1.0.0",
     minecraft_version: "1.20.1",
+    loader_type: "forge",
+    loader_version: "47.4.29",
     forge_version: "47.4.29",
     recommended: false
   }
@@ -329,9 +333,12 @@ function renderBuild(animateHero = false) {
     return;
   }
 
+  const loaderType = build.loader_type || (build.forge_version ? "forge" : "");
+  const loaderVersion = build.loader_version || build.forge_version || "";
+  const loaderName = ({ forge: "Forge", neoforge: "NeoForge", fabric: "Fabric" })[String(loaderType).toLowerCase()] || loaderType;
   const details = [
     build.minecraft_version ? `Minecraft ${build.minecraft_version}` : "",
-    build.forge_version ? `Forge ${build.forge_version}` : ""
+    loaderType && loaderVersion ? `${loaderName} ${loaderVersion}` : ""
   ].filter(Boolean);
 
   $("main-title").textContent = build.name;

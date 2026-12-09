@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "builds": [
     {
       "id": "main",
@@ -7,7 +7,10 @@
       "description": "Основной игровой профиль A-Project",
       "version": "1.0.0",
       "minecraft_version": "1.20.1",
-      "forge_version": "47.4.29",
+      "loader": {
+        "type": "forge",
+        "version": "47.4.29"
+      },
       "manifest_url": "https://raw.githubusercontent.com/OWNER/A-Project-Distribution/main/manifests/main.json",
       "recommended": true
     },
@@ -17,7 +20,10 @@
       "description": "Альтернативный профиль с отдельными модами и конфигами",
       "version": "1.0.0",
       "minecraft_version": "1.20.1",
-      "forge_version": "47.4.29",
+      "loader": {
+        "type": "forge",
+        "version": "47.4.29"
+      },
       "manifest_url": "https://raw.githubusercontent.com/OWNER/A-Project-Distribution/main/manifests/technical.json",
       "recommended": false
     }

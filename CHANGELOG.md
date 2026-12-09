@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.13
+
+- Catalog schema v2: `loader { type, version }` с совместимостью v1 `forge_version`; UI показывает тип/версию загрузчика.
+- Готовность к multi-loader: известные `forge` / `neoforge` / `fabric`, установка пока только Forge.
+- MIT LICENSE; подробный English README.
+
 ## 0.5.12
 
 - При отзыве Discord OAuth сессия сбрасывается: повторная проверка токена, экран входа и уведомление.

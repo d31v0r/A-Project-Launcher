@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use mc_launcher_core::core::version::VersionJson;
 use mc_launcher_core::install::client::install_version_files;
 use mc_launcher_core::prelude::*;
 use reqwest::blocking::Client;
@@ -109,6 +110,8 @@ pub struct BuildSummary {
     pub description: String,
     pub version: String,
     pub minecraft_version: String,
+    pub loader_type: String,
+    pub loader_version: String,
     pub forge_version: String,
     pub recommended: bool,
 }
@@ -131,6 +134,8 @@ pub struct LocalBuildStatus {
     pub name: String,
     pub version: String,
     pub minecraft_version: String,
+    pub loader_type: String,
+    pub loader_version: String,
     pub forge_version: String,
     pub recommended: bool,
     pub selected: bool,
@@ -247,6 +252,8 @@ struct BuildEntry {
     #[serde(default)]
     minecraft_version: String,
     #[serde(default)]
+    loader: LoaderManifest,
+    #[serde(default)]
     forge_version: String,
     #[serde(default)]
     recommended: bool,
@@ -312,6 +319,66 @@ impl Default for LoaderManifest {
             kind: String::new(),
             version: String::new(),
         }
+    }
+}
+
+fn normalize_loader_kind(kind: &str) -> String {
+    kind.trim().to_ascii_lowercase()
+}
+
+fn is_known_loader(kind: &str) -> bool {
+    matches!(
+        normalize_loader_kind(kind).as_str(),
+        "forge" | "neoforge" | "fabric"
+    )
+}
+
+fn loader_display_name(kind: &str) -> &'static str {
+    match normalize_loader_kind(kind).as_str() {
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        "fabric" => "Fabric",
+        _ => "Loader",
+    }
+}
+
+fn normalize_build_entry(entry: &mut BuildEntry) {
+    if entry.loader.kind.trim().is_empty() {
+        entry.loader.kind = "forge".to_string();
+    } else {
+        entry.loader.kind = normalize_loader_kind(&entry.loader.kind);
+    }
+    if entry.loader.version.trim().is_empty() && !entry.forge_version.trim().is_empty() {
+        entry.loader.version = entry.forge_version.trim().to_string();
+    }
+    if entry.forge_version.trim().is_empty()
+        && entry.loader.kind == "forge"
+        && !entry.loader.version.trim().is_empty()
+    {
+        entry.forge_version = entry.loader.version.clone();
+    }
+}
+
+fn normalize_catalog(catalog: &mut BuildCatalog) {
+    for entry in &mut catalog.builds {
+        normalize_build_entry(entry);
+    }
+}
+
+fn entry_loader_version(entry: &BuildEntry) -> &str {
+    if !entry.loader.version.trim().is_empty() {
+        entry.loader.version.trim()
+    } else {
+        entry.forge_version.trim()
+    }
+}
+
+fn entry_loader_kind(entry: &BuildEntry) -> String {
+    let kind = normalize_loader_kind(&entry.loader.kind);
+    if kind.is_empty() {
+        "forge".to_string()
+    } else {
+        kind
     }
 }
 
@@ -588,12 +655,20 @@ pub fn get_local_build_statuses() -> Result<Vec<LocalBuildStatus>> {
             Ok((state, _)) => state.files.len(),
             Err(_) => 0,
         };
+        let loader_type = entry_loader_kind(entry);
+        let loader_version = entry_loader_version(entry).to_string();
         statuses.push(LocalBuildStatus {
             id: entry.id.clone(),
             name: entry.name.clone(),
             version: entry.version.clone(),
             minecraft_version: entry.minecraft_version.clone(),
-            forge_version: entry.forge_version.clone(),
+            loader_type: loader_type.clone(),
+            loader_version: loader_version.clone(),
+            forge_version: if loader_type == "forge" {
+                loader_version
+            } else {
+                entry.forge_version.clone()
+            },
             recommended: entry.recommended,
             selected: entry.id == config.selected_build_id,
             instance_present: instance.base.is_dir(),
@@ -627,8 +702,9 @@ pub fn get_install_diagnostics(build_id: &str) -> Result<InstallDiagnostics> {
     };
     let java_root = paths.root.join(format!("runtime-java{java_major}"));
     let java_exe = find_java_exe(&java_root);
-    let forge_coordinate = forge_maven_version(&entry.minecraft_version, &entry.forge_version);
-    let forge_version_id = format!("{}-forge-{}", entry.minecraft_version, entry.forge_version);
+    let loader_version = entry_loader_version(&entry);
+    let forge_coordinate = forge_maven_version(&entry.minecraft_version, loader_version);
+    let forge_version_id = format!("{}-forge-{}", entry.minecraft_version, loader_version);
     let vanilla_json = instance
         .minecraft
         .join("versions")
@@ -928,7 +1004,7 @@ pub fn run_launch_pipeline(
         )
         .context("Не удалось установить базовые файлы Minecraft")?;
 
-    // Verify the exact vanilla profile in the same Minecraft directory that Forge will use.
+    // Verify the exact vanilla profile in the same Minecraft directory that the loader will use.
     let vanilla_json = instance
         .minecraft
         .join("versions")
@@ -936,7 +1012,7 @@ pub fn run_launch_pipeline(
         .join(format!("{}.json", manifest.minecraft_version));
     if !vanilla_json.is_file() {
         bail!(
-            "Minecraft {} не установлен в целевую папку профиля. Ожидался файл {}. Forge не запускался.",
+            "Minecraft {} не установлен в целевую папку профиля. Ожидался файл {}. Установщик модлоадера не запускался.",
             manifest.minecraft_version,
             vanilla_json.display()
         );
@@ -951,44 +1027,15 @@ pub fn run_launch_pipeline(
             )
         })?;
 
-    if manifest.loader.kind.to_ascii_lowercase() != "forge" {
-        bail!(
-            "Пока поддерживается только Forge. В манифесте указан {}.",
-            manifest.loader.kind
-        );
-    }
-
-    // Forge's client installer refuses to run without this profile file.
-    // Keep this compatibility fix in all isolated instances.
-    ensure_launcher_profiles(&instance.minecraft)?;
-
-    let forge_coordinate =
-        forge_maven_version(&manifest.minecraft_version, &manifest.loader.version);
-    let installed_version_id = format!(
-        "{}-forge-{}",
-        manifest.minecraft_version, manifest.loader.version
-    );
-    let version = match launcher.load_version(&installed_version_id) {
-        Ok(existing) => existing,
-        Err(_) => {
-            emit_progress(&app, "forge", "Устанавливаем Forge…", 62, "running");
-            let installer = ensure_forge_installer(&instance.minecraft, &forge_coordinate, &app)?;
-            run_forge_installer(
-                &java_exe,
-                &installer,
-                &instance.minecraft,
-                &paths.root,
-                &forge_coordinate,
-            )?;
-            launcher.load_version(&installed_version_id).with_context(|| {
-                format!("Forge завершил установку, но профиль {installed_version_id} не найден или повреждён")
-            })?
-        }
-    };
-
-    emit_progress(&app, "forge", "Проверяем библиотеки Forge…", 72, "running");
-    install_version_files(&version, &instance.minecraft, &mut progress)
-        .context("Не удалось загрузить библиотеки и файлы Forge")?;
+    let version = ensure_loader(
+        &launcher,
+        &manifest,
+        &instance,
+        &paths,
+        &java_exe,
+        &app,
+        &mut progress,
+    )?;
 
     emit_progress(
         &app,
@@ -1050,6 +1097,16 @@ pub fn run_launch_pipeline(
 }
 
 fn summarize_build(entry: &BuildEntry, config: &LauncherConfig) -> BuildSummary {
+    let loader_type = entry_loader_kind(entry);
+    let mut loader_version = entry_loader_version(entry).to_string();
+    if loader_version.is_empty() && loader_type == "forge" && entry.id == "main" {
+        loader_version = config.forge_version.clone();
+    }
+    let forge_version = if loader_type == "forge" {
+        loader_version.clone()
+    } else {
+        String::new()
+    };
     BuildSummary {
         id: entry.id.clone(),
         name: entry.name.clone(),
@@ -1068,15 +1125,9 @@ fn summarize_build(entry: &BuildEntry, config: &LauncherConfig) -> BuildSummary 
         } else {
             entry.minecraft_version.clone()
         },
-        forge_version: if entry.forge_version.is_empty() {
-            if entry.id == "main" {
-                config.forge_version.clone()
-            } else {
-                String::new()
-            }
-        } else {
-            entry.forge_version.clone()
-        },
+        loader_type,
+        loader_version,
+        forge_version,
         recommended: entry.recommended,
     }
 }
@@ -1087,19 +1138,24 @@ fn load_catalog(
     allow_cache_fallback: bool,
 ) -> Result<(BuildCatalog, String)> {
     if is_placeholder_url(DEFAULT_CATALOG_URL) {
-        let default = BuildEntry {
+        let mut default = BuildEntry {
             id: "main".to_string(),
             name: "Основная сборка".to_string(),
             description: "Minecraft 1.20.1 · Forge".to_string(),
             manifest_url: String::new(),
             version: "local".to_string(),
             minecraft_version: DEFAULT_MINECRAFT_VERSION.to_string(),
+            loader: LoaderManifest {
+                kind: "forge".to_string(),
+                version: config.forge_version.clone(),
+            },
             forge_version: config.forge_version.clone(),
             recommended: true,
         };
+        normalize_build_entry(&mut default);
         return Ok((
             BuildCatalog {
-                schema_version: 1,
+                schema_version: 2,
                 builds: vec![default],
             },
             "Локальная конфигурация".to_string(),
@@ -1110,7 +1166,8 @@ fn load_catalog(
     let cache_path = paths.cache.join("catalog-cache.json");
     // Startup/launch: serve verified cache first. Manual refresh bypasses this.
     if allow_cache_fallback {
-        if let Some(cached_catalog) = read_verified_catalog_cache(&cache_path) {
+        if let Some(mut cached_catalog) = read_verified_catalog_cache(&cache_path) {
+            normalize_catalog(&mut cached_catalog);
             return Ok((
                 cached_catalog,
                 "Локальный кэш · подпись проверена".to_string(),
@@ -1121,7 +1178,8 @@ fn load_catalog(
     let client = http_client()?;
     let remote_result =
         fetch_signed_json::<BuildCatalog>(client, DEFAULT_CATALOG_URL, "каталог сборок").and_then(
-            |(catalog, raw_json, signature_hex)| {
+            |(mut catalog, raw_json, signature_hex)| {
+                normalize_catalog(&mut catalog);
                 validate_remote_catalog(&catalog)?;
                 let cache = CatalogCache {
                     source_url: DEFAULT_CATALOG_URL.to_string(),
@@ -1137,7 +1195,8 @@ fn load_catalog(
         Ok(catalog) => Ok((catalog, "GitHub / HTTPS".to_string())),
         Err(remote_error) => {
             if allow_cache_fallback {
-                if let Some(cached_catalog) = read_verified_catalog_cache(&cache_path) {
+                if let Some(mut cached_catalog) = read_verified_catalog_cache(&cache_path) {
+                    normalize_catalog(&mut cached_catalog);
                     return Ok((
                         cached_catalog,
                         "Локальный кэш · подпись проверена".to_string(),
@@ -1429,10 +1488,21 @@ fn normalize_build_manifest(
             .if_empty(DEFAULT_MINECRAFT_VERSION);
     }
     if manifest.loader.kind.trim().is_empty() {
-        manifest.loader.kind = "forge".to_string();
+        manifest.loader.kind = entry_loader_kind(entry);
+    } else {
+        manifest.loader.kind = normalize_loader_kind(&manifest.loader.kind);
     }
     if manifest.loader.version.trim().is_empty() {
-        manifest.loader.version = entry.forge_version.clone().if_empty(&config.forge_version);
+        let from_entry = entry_loader_version(entry);
+        manifest.loader.version = if from_entry.is_empty() {
+            if manifest.loader.kind == "forge" {
+                config.forge_version.clone()
+            } else {
+                String::new()
+            }
+        } else {
+            from_entry.to_string()
+        };
     }
     if manifest.java_major == 0 {
         manifest.java_major = 17;
@@ -1450,15 +1520,26 @@ fn validate_remote_catalog(catalog: &BuildCatalog) -> Result<()> {
             bail!("У удалённой сборки {} не указана версия сборки.", entry.id);
         }
         validate_version_component(&entry.minecraft_version, "Minecraft в каталоге")?;
-        validate_version_component(&entry.forge_version, "Forge в каталоге")?;
+        let loader_kind = entry_loader_kind(entry);
+        if !is_known_loader(&loader_kind) {
+            bail!(
+                "Сборка {} использует неизвестный загрузчик {}.",
+                entry.id,
+                loader_kind
+            );
+        }
+        validate_version_component(
+            entry_loader_version(entry),
+            &format!("{} в каталоге", loader_display_name(&loader_kind)),
+        )?;
     }
     Ok(())
 }
 
 fn validate_catalog(catalog: &BuildCatalog) -> Result<()> {
-    if catalog.schema_version != 1 {
+    if catalog.schema_version != 1 && catalog.schema_version != 2 {
         bail!(
-            "Неподдерживаемая версия каталога: {}. Ожидалась 1.",
+            "Неподдерживаемая версия каталога: {}. Ожидалась 1 или 2.",
             catalog.schema_version
         );
     }
@@ -1511,22 +1592,36 @@ fn validate_build_manifest(entry: &BuildEntry, manifest: &BuildManifest) -> Resu
             manifest.minecraft_version
         );
     }
-    if !entry.forge_version.is_empty() && manifest.loader.version != entry.forge_version {
+    let catalog_loader_kind = entry_loader_kind(entry);
+    let catalog_loader_version = entry_loader_version(entry);
+    let manifest_loader_kind = normalize_loader_kind(&manifest.loader.kind);
+    if !catalog_loader_version.is_empty() && manifest.loader.version != catalog_loader_version {
         bail!(
-            "Версия Forge в каталоге ({}) не совпадает с манифестом ({}).",
-            entry.forge_version,
+            "Версия {} в каталоге ({}) не совпадает с манифестом ({}).",
+            loader_display_name(&catalog_loader_kind),
+            catalog_loader_version,
             manifest.loader.version
         );
     }
-    validate_version_component(&manifest.minecraft_version, "Minecraft")?;
-    if manifest.loader.kind.to_ascii_lowercase() != "forge" {
+    if !catalog_loader_kind.is_empty() && manifest_loader_kind != catalog_loader_kind {
         bail!(
-            "Сборка {} использует неподдерживаемый загрузчик {}.",
+            "Загрузчик в каталоге ({}) не совпадает с манифестом ({}).",
+            catalog_loader_kind,
+            manifest_loader_kind
+        );
+    }
+    validate_version_component(&manifest.minecraft_version, "Minecraft")?;
+    if !is_known_loader(&manifest_loader_kind) {
+        bail!(
+            "Сборка {} использует неизвестный загрузчик {}.",
             entry.id,
             manifest.loader.kind
         );
     }
-    validate_version_component(&manifest.loader.version, "Forge")?;
+    validate_version_component(
+        &manifest.loader.version,
+        loader_display_name(&manifest_loader_kind),
+    )?;
     if manifest.java_major < 8 || manifest.java_major > 99 {
         bail!(
             "Некорректная версия Java {} в манифесте.",
@@ -1642,6 +1737,71 @@ fn validate_managed_path(value: &str) -> Result<PathBuf> {
         bail!("Файлы в mods/ должны иметь расширение .jar: {value}");
     }
     Ok(path.to_path_buf())
+}
+
+fn ensure_loader(
+    launcher: &Launcher,
+    manifest: &BuildManifest,
+    instance: &InstancePaths,
+    paths: &AppPaths,
+    java_exe: &Path,
+    app: &AppHandle,
+    progress: &mut dyn ProgressReporter,
+) -> Result<VersionJson> {
+    let kind = normalize_loader_kind(&manifest.loader.kind);
+    match kind.as_str() {
+        "forge" => ensure_forge_loader(launcher, manifest, instance, paths, java_exe, app, progress),
+        "neoforge" => {
+            bail!("Загрузчик NeoForge пока не поддерживается. Выбери Forge-сборку или дождись обновления лаунчера.")
+        }
+        "fabric" => {
+            bail!("Загрузчик Fabric пока не поддерживается. Выбери Forge-сборку или дождись обновления лаунчера.")
+        }
+        other => bail!("Неизвестный загрузчик модов: {other}."),
+    }
+}
+
+fn ensure_forge_loader(
+    launcher: &Launcher,
+    manifest: &BuildManifest,
+    instance: &InstancePaths,
+    paths: &AppPaths,
+    java_exe: &Path,
+    app: &AppHandle,
+    progress: &mut dyn ProgressReporter,
+) -> Result<VersionJson> {
+    ensure_launcher_profiles(&instance.minecraft)?;
+
+    let forge_coordinate =
+        forge_maven_version(&manifest.minecraft_version, &manifest.loader.version);
+    let installed_version_id = format!(
+        "{}-forge-{}",
+        manifest.minecraft_version, manifest.loader.version
+    );
+    let version = match launcher.load_version(&installed_version_id) {
+        Ok(existing) => existing,
+        Err(_) => {
+            emit_progress(app, "forge", "Устанавливаем Forge…", 62, "running");
+            let installer = ensure_forge_installer(&instance.minecraft, &forge_coordinate, app)?;
+            run_forge_installer(
+                java_exe,
+                &installer,
+                &instance.minecraft,
+                &paths.root,
+                &forge_coordinate,
+            )?;
+            launcher.load_version(&installed_version_id).with_context(|| {
+                format!(
+                    "Forge завершил установку, но профиль {installed_version_id} не найден или повреждён"
+                )
+            })?
+        }
+    };
+
+    emit_progress(app, "forge", "Проверяем библиотеки Forge…", 72, "running");
+    install_version_files(&version, &instance.minecraft, progress)
+        .context("Не удалось загрузить библиотеки и файлы Forge")?;
+    Ok(version)
 }
 
 fn forge_maven_version(minecraft_version: &str, forge_version: &str) -> String {
@@ -3202,10 +3362,10 @@ mod tests {
         atomic_write, cache_busted_metadata_url, decode_hex, detached_signature_url,
         ensure_launcher_profiles, ensure_shared_minecraft_directory, forge_maven_version,
         load_managed_files_state, normalize_build_manifest, parse_verified_json_with_key,
-        valid_username, validate_build_id, validate_build_manifest, validate_https_url,
-        validate_managed_path, validate_news_feed, validate_remote_catalog,
-        verify_ed25519_payload, BuildCatalog, BuildEntry, BuildManifest, LauncherConfig,
-        NewsFeedDocument, NewsFeedEntry, MAX_NEWS_TITLE_CHARS,
+        normalize_build_entry, normalize_catalog, valid_username, validate_build_id,
+        validate_build_manifest, validate_https_url, validate_managed_path, validate_news_feed,
+        validate_remote_catalog, verify_ed25519_payload, BuildCatalog, BuildEntry, BuildManifest,
+        LauncherConfig, LoaderManifest, NewsFeedDocument, NewsFeedEntry, MAX_NEWS_TITLE_CHARS,
     };
     use ed25519_dalek::{Signer, SigningKey};
     use std::fs;
@@ -3353,7 +3513,7 @@ mod tests {
 
     #[test]
     fn remote_catalog_requires_one_manifest_per_build() {
-        let catalog = BuildCatalog {
+        let mut catalog = BuildCatalog {
             schema_version: 1,
             builds: vec![BuildEntry {
                 id: "main".to_string(),
@@ -3362,10 +3522,12 @@ mod tests {
                 manifest_url: String::new(),
                 version: "1.0.0".to_string(),
                 minecraft_version: "1.20.1".to_string(),
+                loader: LoaderManifest::default(),
                 forge_version: "47.4.29".to_string(),
                 recommended: true,
             }],
         };
+        normalize_catalog(&mut catalog);
         assert!(validate_remote_catalog(&catalog).is_err());
     }
 
@@ -3383,7 +3545,7 @@ mod tests {
 
     #[test]
     fn remote_catalog_requires_explicit_minecraft_and_forge_versions() {
-        let catalog = BuildCatalog {
+        let mut catalog = BuildCatalog {
             schema_version: 1,
             builds: vec![BuildEntry {
                 id: "main".to_string(),
@@ -3392,25 +3554,70 @@ mod tests {
                 manifest_url: "https://example.com/main.json".to_string(),
                 version: "1.0.0".to_string(),
                 minecraft_version: String::new(),
+                loader: LoaderManifest::default(),
                 forge_version: "47.4.29".to_string(),
                 recommended: true,
             }],
         };
+        normalize_catalog(&mut catalog);
         assert!(validate_remote_catalog(&catalog).is_err());
     }
 
     #[test]
+    fn catalog_v1_forge_version_normalizes_to_loader_object() {
+        let mut entry = BuildEntry {
+            id: "main".to_string(),
+            name: "Main".to_string(),
+            description: String::new(),
+            manifest_url: "https://example.com/main.json".to_string(),
+            version: "1.0.0".to_string(),
+            minecraft_version: "1.20.1".to_string(),
+            loader: LoaderManifest::default(),
+            forge_version: "47.4.29".to_string(),
+            recommended: true,
+        };
+        normalize_build_entry(&mut entry);
+        assert_eq!(entry.loader.kind, "forge");
+        assert_eq!(entry.loader.version, "47.4.29");
+    }
+
+    #[test]
+    fn catalog_v2_accepts_known_non_forge_loaders_in_validation() {
+        let mut catalog = BuildCatalog {
+            schema_version: 2,
+            builds: vec![BuildEntry {
+                id: "fabric-test".to_string(),
+                name: "Fabric test".to_string(),
+                description: String::new(),
+                manifest_url: "https://example.com/fabric.json".to_string(),
+                version: "1.0.0".to_string(),
+                minecraft_version: "1.20.1".to_string(),
+                loader: LoaderManifest {
+                    kind: "fabric".to_string(),
+                    version: "0.15.0".to_string(),
+                },
+                forge_version: String::new(),
+                recommended: false,
+            }],
+        };
+        normalize_catalog(&mut catalog);
+        assert!(validate_remote_catalog(&catalog).is_ok());
+    }
+
+    #[test]
     fn omitted_manifest_versions_are_inherited_from_catalog() {
-        let entry = BuildEntry {
+        let mut entry = BuildEntry {
             id: "technical".to_string(),
             name: "Technical".to_string(),
             description: String::new(),
             manifest_url: "https://example.com/technical.json".to_string(),
             version: "2.0.0".to_string(),
             minecraft_version: "1.20.1".to_string(),
+            loader: LoaderManifest::default(),
             forge_version: "47.4.29".to_string(),
             recommended: false,
         };
+        normalize_build_entry(&mut entry);
         let normalized =
             normalize_build_manifest(&entry, &LauncherConfig::default(), BuildManifest::default());
         assert_eq!(normalized.id, "technical");
@@ -3425,16 +3632,18 @@ mod tests {
 
     #[test]
     fn manifest_cannot_silently_disagree_with_catalog_version() {
-        let entry = BuildEntry {
+        let mut entry = BuildEntry {
             id: "main".to_string(),
             name: "Main".to_string(),
             description: String::new(),
             manifest_url: "https://example.com/main.json".to_string(),
             version: "1.0.0".to_string(),
             minecraft_version: "1.20.1".to_string(),
+            loader: LoaderManifest::default(),
             forge_version: "47.4.29".to_string(),
             recommended: true,
         };
+        normalize_build_entry(&mut entry);
         let mut manifest = BuildManifest::default();
         manifest.id = "main".to_string();
         manifest.name = "Main".to_string();

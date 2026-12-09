@@ -13,6 +13,12 @@ A-Project — runbook администратора
 
 Выпуск сборки игры (Distribution)
 ---------------------------------
+Каталог: schema_version 2, у каждой сборки loader: { type, version }
+(forge | neoforge | fabric). Сейчас лаунчер устанавливает только forge;
+neoforge/fabric принимаются в каталоге, но Play вернёт «пока не поддерживается».
+Новая сборка = новый id + manifests/<id>.json + запись в catalog + подпись.
+Игрок не выбирает произвольную версию MC — только сборки из каталога.
+
 1. Положить файлы (mods/config/…) в Releases или HTTPS-хранилище.
 2. Посчитать SHA-256 каждого файла:
    (Get-FileHash .\file.jar -Algorithm SHA256).Hash.ToLower()
