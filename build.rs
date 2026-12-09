@@ -7,6 +7,7 @@ fn main() {
         "APROJECT_DISTRIBUTION_PUBLIC_KEY",
         "TAURI_UPDATER_PUBLIC_KEY",
         "TAURI_UPDATER_ENDPOINT",
+        "APROJECT_DISCORD_CLIENT_ID",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "A-Project Launcher",
-  "version": "0.5.10",
+  "version": "0.5.11",
   "identifier": "com.aproject.launcher",
   "build": {
     "frontendDist": "ui"
@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self' data:"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://cdn.discordapp.com; font-src 'self' data:"
     }
   },
   "bundle": {
@@ -41,6 +41,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["a-project-launcher"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI0NUU5ODNGQjY0QkU2QzEKUldUQjVrdTJQNWhldEUrcE5XbGgrRzV0U3laTHBHc1ROUmJZWFR0Z2U4dktZT2tSM0ltVTVyVzQK",
       "endpoints": [],

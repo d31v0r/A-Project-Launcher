@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod discord_auth;
 mod launcher;
 
 use serde::Serialize;
@@ -12,6 +13,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, State, WindowEvent,
 };
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
@@ -121,16 +123,39 @@ fn get_launcher_status(state: State<'_, LauncherState>) -> bool {
 }
 
 #[tauri::command]
+fn get_discord_auth_status() -> Result<discord_auth::DiscordAuthStatus, String> {
+    discord_auth::get_discord_auth_status().map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn start_discord_login() -> Result<discord_auth::DiscordAuthStatus, String> {
+    tauri::async_runtime::spawn_blocking(discord_auth::start_discord_login)
+        .await
+        .map_err(|error| format!("Discord login task failed: {error}"))?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn logout_discord() -> Result<discord_auth::DiscordAuthStatus, String> {
+    discord_auth::logout_discord().map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
 fn start_game(
     app: AppHandle,
     state: State<'_, LauncherState>,
     username: String,
     build_id: String,
 ) -> Result<(), String> {
-    let username = username.trim().to_string();
-    if !launcher::valid_username(&username) {
-        return Err("Ник должен содержать 3–16 символов: латинские буквы, цифры или _".into());
-    }
+    let username = if discord_auth::discord_configured() {
+        discord_auth::require_discord_minecraft_username().map_err(|error| format!("{error:#}"))?
+    } else {
+        let username = username.trim().to_string();
+        if !launcher::valid_username(&username) {
+            return Err("Ник должен содержать 3–16 символов: латинские буквы, цифры или _".into());
+        }
+        username
+    };
 
     let busy = state.busy.clone();
     if busy
@@ -249,15 +274,53 @@ async fn install_launcher_update(
     app.restart()
 }
 
+fn emit_discord_auth(app: &AppHandle, status: &discord_auth::DiscordAuthStatus) {
+    let _ = app.emit("discord-auth-changed", status);
+}
+
+fn handle_discord_deep_links(app: &AppHandle, urls: &[Url]) {
+    if let Some(outcome) = discord_auth::handle_deep_link_urls(urls) {
+        match outcome {
+            Ok(status) => {
+                emit_discord_auth(app, &status);
+                launcher::show_main_window(app);
+            }
+            Err(error) => {
+                let _ = app.emit(
+                    "discord-auth-error",
+                    serde_json::json!({ "message": format!("{error:#}") }),
+                );
+                launcher::show_main_window(app);
+            }
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             launcher::show_main_window(app);
         }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(LauncherState::default())
         .manage(PendingUpdateState::default())
         .setup(|app| {
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                let _ = app.deep_link().register_all();
+            }
+
+            let startup_urls = app.deep_link().get_current().ok().flatten();
+            if let Some(urls) = startup_urls {
+                handle_discord_deep_links(app.handle(), &urls);
+            }
+
+            let deep_app = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                handle_discord_deep_links(&deep_app, &event.urls());
+            });
+
             let show_item = MenuItem::with_id(app, "tray-show", "Открыть лаунчер", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray-quit", "Выйти", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -312,6 +375,9 @@ fn main() {
             open_launcher_target,
             open_https_url,
             get_launcher_status,
+            get_discord_auth_status,
+            start_discord_login,
+            logout_discord,
             start_game,
             check_launcher_update,
             install_launcher_update

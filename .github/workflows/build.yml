@@ -18,6 +18,7 @@ jobs:
     runs-on: windows-latest
     env:
       APROJECT_DISTRIBUTION_PUBLIC_KEY: ${{ vars.APROJECT_DISTRIBUTION_PUBLIC_KEY }}
+      APROJECT_DISCORD_CLIENT_ID: ${{ vars.APROJECT_DISCORD_CLIENT_ID }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

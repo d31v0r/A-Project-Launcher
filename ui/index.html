@@ -29,7 +29,18 @@
       </div>
     </header>
 
-    <div class="app-body">
+    <section class="auth-gate" id="auth-gate" hidden>
+      <div class="auth-gate-panel">
+        <img class="auth-gate-mark" src="project-icon.png" alt="">
+        <h1 class="auth-gate-title">A-Project</h1>
+        <p class="auth-gate-copy" id="auth-gate-hint">Войди через Discord, чтобы открыть лаунчер.</p>
+        <button class="play-button auth-gate-button" id="discord-login" type="button">
+          <span id="discord-login-label">Войти через Discord</span>
+        </button>
+      </div>
+    </section>
+
+    <div class="app-body" id="app-body">
     <aside class="sidebar">
       <img class="brand-mark" id="brand-image" src="project-icon.png" alt="A-Project">
       <nav class="navigation" aria-label="Разделы">
@@ -41,7 +52,7 @@
         </button>
       </nav>
       <div class="sidebar-spacer"></div>
-      <span class="launcher-version" id="launcher-version">v0.5.10</span>
+      <span class="launcher-version" id="launcher-version">v0.5.11</span>
     </aside>
 
     <div class="main-shell">
@@ -64,6 +75,17 @@
               <h1 id="main-title">Основная сборка</h1>
               <p class="build-description" id="build-description">A-Project</p>
 
+              <div class="discord-auth" id="discord-auth" hidden>
+                <div class="discord-auth-user" id="discord-auth-user">
+                  <img class="discord-avatar" id="discord-avatar" alt="" width="36" height="36" hidden>
+                  <div class="discord-auth-meta">
+                    <strong id="discord-display-name">Discord</strong>
+                    <span id="discord-minecraft-nick">ник</span>
+                  </div>
+                  <button class="quiet-button" id="discord-logout" type="button">Выйти</button>
+                </div>
+              </div>
+
               <div class="launch-fields">
                 <div class="field field-build">
                   <span id="build-select-label">Сборка</span>
@@ -75,8 +97,8 @@
                     <div class="dropdown-menu" id="build-select-menu" role="listbox" aria-labelledby="build-select-label" hidden></div>
                   </div>
                 </div>
-                <label class="field field-username" for="username">
-                  <span>Игровой ник · временно без Discord</span>
+                <label class="field field-username" for="username" id="username-field">
+                  <span id="username-label">Игровой ник</span>
                   <input id="username" type="text" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Введите ник">
                 </label>
               </div>
@@ -101,24 +123,6 @@
                   <pre id="error-detail-text"></pre>
                 </details>
               </div>
-
-              <section class="activity-panel" id="activity-panel">
-                <div class="activity-toolbar">
-                  <button class="activity-toggle" id="activity-toggle" type="button" aria-expanded="false" aria-controls="activity-body">
-                    <span class="activity-toggle-copy">
-                      <span class="activity-title">Журнал запуска</span>
-                      <span class="activity-count" id="activity-count">пусто</span>
-                    </span>
-                    <svg class="activity-chevron" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 1.8L6 6.2l4.5-4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  </button>
-                  <button class="quiet-button activity-clear" id="clear-log" type="button" hidden>
-                    <span>Очистить</span>
-                  </button>
-                </div>
-                <div class="activity-body" id="activity-body" hidden>
-                  <div class="activity-log" id="activity-log" aria-live="polite"></div>
-                </div>
-              </section>
             </section>
 
             <aside class="news-column" aria-hidden="true"></aside>

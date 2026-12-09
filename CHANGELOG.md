@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.11
+
+- Discord OAuth2 Public Client + PKCE: deep link `a-project-launcher://callback`, экран входа до основного UI, ник и аватар из Discord.
+- CI: опциональный `APROJECT_DISCORD_CLIENT_ID`; док `docs/discord-auth-arclight.txt` (DiscordSRV Link-to-Join + роль).
+- Убран журнал запуска с главного экрана.
+
 ## 0.5.10
 
 - Системный трей: крестик скрывает окно, выход только из меню трея; скрытие при запуске Minecraft и возврат после выхода из игры.

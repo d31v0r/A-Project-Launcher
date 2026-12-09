@@ -202,6 +202,7 @@ This is a **different key pair** from the Tauri updater signing key:
 
 - `TAURI_UPDATER_PUBLIC_KEY` verifies signed launcher installers and updater metadata.
 - `APROJECT_DISTRIBUTION_PUBLIC_KEY` verifies the game's catalog and manifests.
+- `APROJECT_DISCORD_CLIENT_ID` enables Discord OAuth2 Public Client + PKCE login via deep link `a-project-launcher://callback` (optional; see `docs/discord-auth-arclight.txt`).
 
 Generate the Distribution key once, locally, from the launcher source repository:
 

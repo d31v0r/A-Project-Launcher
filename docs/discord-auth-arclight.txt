@@ -1,57 +1,36 @@
-Discord-авторизация лаунчера и вход на ArcLight без пароля
-==========================================================
+Discord-вход лаунчера + доверие на ArcLight (DiscordSRV)
+=======================================================
 
-Цель
-----
-Игрок входит в лаунчер через Discord OAuth2. Лаунчер получает краткоживущий
-серверный токен и запускает Minecraft уже с этим токеном. Обычный онлайн/офлайн
-пароль Minecraft для сервера не используется. Зайти на сервер можно только
-через актуальный лаунчер A-Project.
+Контур
+------
+Лаунчер: Discord OAuth2 Public Client + PKCE (без client_secret в EXE).
+Redirect (deep link): a-project-launcher://callback
+Scope: identify
+Сессия: %LOCALAPPDATA%\A-Project Launcher\discord-session.json
+Игровой ник: sanitised Discord global_name / username (3–16, [A-Za-z0-9_]).
 
-Контур доверия
---------------
-1. Discord Application (OAuth2): client_id в лаунчере, client_secret только на
-   backend A-Project. Redirect через локальный loopback или custom protocol.
-2. Backend A-Project: обмен code → Discord user, проверка членства в гильдии /
-   ролей, выдача signed session JWT (или opaque token) с TTL 5–15 минут.
-3. Лаунчер: хранит refresh/session локально защищённо, при «Играть» запрашивает
-   join-ticket для выбранного ника (или Discord-ника) и передаёт его клиенту.
-4. Плагин/мод на ArcLight (Forge+Bukkit): на AsyncPlayerPreLoginEvent /
-   PlayerLoginEvent проверяет join-ticket у backend (или локально по Ed25519
-   public key). Без валидного тикета — kick. Vanilla / другой лаунчер отсекаются.
+После Authorize браузер предлагает открыть A-Project Launcher (custom protocol).
+Лаунчер принимает deep link, обменивает code на token и открывает основной UI.
 
-Что писать на ArcLight
-----------------------
-Вариант A (предпочтительный): Bukkit/Paper-плагин под ArcLight.
-- Перехват логина до входа в мир.
-- Проверка подписи ticket (issuer, discord_id, minecraft_name, exp, nonce).
-- Опционально: привязка Discord ↔ ник в своей БД.
-- Команда /link только из лаунчера не нужна, если ник выдаёт backend.
+Сервер: доверие НЕ в EXE. На ArcLight ставится DiscordSRV (или аналог)
+с Link-to-Join / обязательной привязкой Discord ↔ Minecraft-аккаунт.
 
-Вариант B: Forge-мод + канал плагин↔мод, если нужна клиентская проверка.
-Для «только с лаунчера» достаточно серверного плагина + секретный handshake
-при запуске из лаунчера (JVM-arg / authlib-injector / custom server list entry
-с токеном в handshake — выбрать один механизм и не светить его в UI).
-
-Поток входа
------------
-Discord login → backend session → Play → backend mint join-ticket →
-Minecraft connect → ArcLight plugin verify → allow / deny.
-
-Ограничения безопасности
-------------------------
-- Токен Discord и client_secret никогда не попадают в клиентский EXE.
-- Join-ticket одноразовый или с очень коротким TTL и привязкой к IP/сессии.
-- Каталог сборок и новости остаются на отдельном Distribution Ed25519-контуре.
-- Offline-ник без Discord-сессии не должен получать join-ticket.
-
-Этапы внедрения
+Сборка лаунчера
 ---------------
-1. Backend OAuth + session API.
-2. Кнопка «Войти через Discord» в лаунчере вместо голого ника (ник можно
-   брать из Discord или из привязки).
-3. ArcLight-плагин verify join-ticket.
-4. Отключить offline/online password auth на сервере для внешнего входа.
-5. Тесты: чужой лаунчер, просроченный ticket, чужой ник, бан Discord-роли.
+1. Discord Developer Portal → Application → OAuth2.
+2. Redirects — добавь РОВНО:
+   a-project-launcher://callback
+   (старый http://127.0.0.1:53682/callback больше не используется)
+3. Public Client — включи, если тогл есть (нужен для refresh).
+4. Variable / env при сборке:
+   APROJECT_DISCORD_CLIENT_ID=<client_id>
+5. Без переменной Discord-gate скрыт, остаётся ручной ник.
 
-Статус: план. Реализация после стабилизации новостей и релиза UI 0.5.x.
+ArcLight + DiscordSRV
+---------------------
+1. Поставь DiscordSRV на сервер (Bukkit-слой ArcLight).
+2. Привяжи бота к гильдии A-Project.
+3. Включи обязательную привязку перед входом (Link-to-Join).
+4. Kick незалинкованных — anti-spoof слой.
+
+Статус: лаунчерная часть с deep link и auth-gate; DiscordSRV на ArcLight отдельно.

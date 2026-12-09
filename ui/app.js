@@ -7,8 +7,17 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.10",
+  launcher_version: "0.5.11",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
+};
+let previewDiscord = {
+  configured: true,
+  logged_in: false,
+  discord_id: null,
+  username: null,
+  global_name: null,
+  avatar_url: null,
+  minecraft_username: null
 };
 
 const previewBuilds = [
@@ -55,6 +64,30 @@ async function previewInvoke(command, args = {}) {
       return { ...previewState };
     case "get_launcher_status":
       return false;
+    case "get_discord_auth_status":
+      return { ...previewDiscord };
+    case "start_discord_login":
+      previewDiscord = {
+        configured: true,
+        logged_in: true,
+        discord_id: "123456789012345678",
+        username: "preview_user",
+        global_name: "Preview Player",
+        avatar_url: null,
+        minecraft_username: "PreviewPlayer"
+      };
+      return { ...previewDiscord };
+    case "logout_discord":
+      previewDiscord = {
+        configured: true,
+        logged_in: false,
+        discord_id: null,
+        username: null,
+        global_name: null,
+        avatar_url: null,
+        minecraft_username: null
+      };
+      return { ...previewDiscord };
     case "start_game":
       setTimeout(() => {
         previewListeners["launcher-progress"]?.({
@@ -92,12 +125,34 @@ const $ = (id) => {
   return node;
 };
 const usernameInput = $("username");
+const usernameField = $("username-field");
+const usernameLabel = $("username-label");
+const appShell = document.querySelector(".app-shell");
+const authGate = $("auth-gate");
+const authGateHint = $("auth-gate-hint");
+const discordAuth = $("discord-auth");
+const discordAuthUser = $("discord-auth-user");
+const discordLoginButton = $("discord-login");
+const discordLoginLabel = $("discord-login-label");
+const discordLogoutButton = $("discord-logout");
+const discordAvatar = $("discord-avatar");
+const discordDisplayName = $("discord-display-name");
+const discordMinecraftNick = $("discord-minecraft-nick");
+let discordStatus = {
+  configured: false,
+  logged_in: false,
+  discord_id: null,
+  username: null,
+  global_name: null,
+  avatar_url: null,
+  minecraft_username: null
+};
+let discordLoginPending = false;
 const buildSelect = $("build-select");
 const buildSelectValue = $("build-select-value");
 const buildSelectMenu = $("build-select-menu");
 const buildDropdown = $("build-dropdown");
 const playButton = $("play-button");
-const activityLog = $("activity-log");
 const memoryRange = $("memory-range");
 const memoryInput = $("memory-input");
 
@@ -131,52 +186,7 @@ function showToast(message, isError = false) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3300);
 }
 
-function syncActivityCount() {
-  const total = activityLog.children.length;
-  $("activity-count").textContent = total === 0 ? "пусто" : `${total}`;
-  $("clear-log").hidden = total === 0;
-}
-
-function setActivityOpen(open) {
-  const panel = $("activity-panel");
-  const toggle = $("activity-toggle");
-  const body = $("activity-body");
-  panel.classList.toggle("is-open", open);
-  body.hidden = !open;
-  toggle.setAttribute("aria-expanded", open ? "true" : "false");
-}
-
-function addLog(message, status = "info") {
-  const entryStatus = ["success", "error"].includes(status) ? status : "info";
-  const row = document.createElement("article");
-  row.className = `log-entry log-${entryStatus}`;
-
-  const mark = document.createElement("span");
-  mark.className = "log-mark";
-  mark.setAttribute("aria-hidden", "true");
-
-  const meta = document.createElement("div");
-  meta.className = "log-meta";
-
-  const time = document.createElement("time");
-  time.className = "log-time";
-  time.dateTime = new Date().toISOString();
-  time.textContent = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-
-  const badge = document.createElement("span");
-  badge.className = "log-badge";
-  badge.textContent = entryStatus === "error" ? "ошибка" : entryStatus === "success" ? "готово" : "инфо";
-
-  const text = document.createElement("p");
-  text.className = "log-message";
-  text.textContent = message;
-
-  meta.append(time, badge);
-  row.append(mark, meta, text);
-  activityLog.prepend(row);
-  while (activityLog.children.length > 60) activityLog.lastElementChild.remove();
-  syncActivityCount();
-}
+function addLog() {}
 
 function setPage(name) {
   const pages = ["play", "settings"];
@@ -208,7 +218,9 @@ function setBusy(value) {
   playButton.disabled = value || !selectedBuildId;
   playButton.classList.toggle("is-busy", value);
   document.querySelector(".app-shell")?.classList.toggle("is-launching", value);
-  usernameInput.disabled = value;
+  usernameInput.disabled = value || !!discordStatus.configured;
+  discordLoginButton.disabled = value || discordLoginPending;
+  discordLogoutButton.disabled = value;
   setBuildSelectDisabled(value || builds.length === 0);
   $("refresh-builds").disabled = value;
   memoryRange.disabled = value;
@@ -415,7 +427,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.10"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.11"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -481,12 +493,119 @@ async function saveSettings() {
   }
 }
 
+function applyDiscordStatus(status) {
+  discordStatus = status || {
+    configured: false,
+    logged_in: false,
+    discord_id: null,
+    username: null,
+    global_name: null,
+    avatar_url: null,
+    minecraft_username: null
+  };
+
+  const configured = !!discordStatus.configured;
+  const loggedIn = configured && !!discordStatus.logged_in;
+  const gateLocked = configured && !loggedIn;
+
+  authGate.hidden = !gateLocked;
+  appShell?.classList.toggle("is-auth-locked", gateLocked);
+  discordAuth.hidden = !loggedIn;
+  discordAuthUser.hidden = !loggedIn;
+  usernameField.hidden = configured;
+  usernameInput.disabled = busy || configured;
+  usernameLabel.textContent = configured ? "Игровой ник из Discord" : "Игровой ник";
+  discordLoginButton.disabled = busy || discordLoginPending;
+  discordLoginLabel.textContent = discordLoginPending
+    ? "Ожидание браузера…"
+    : "Войти через Discord";
+  authGateHint.textContent = discordLoginPending
+    ? "Подтверди вход в Discord, затем разреши открыть A-Project Launcher."
+    : "Войди через Discord, чтобы открыть лаунчер.";
+
+  if (!loggedIn) return;
+
+  const displayName = discordStatus.global_name || discordStatus.username || "Discord";
+  const minecraftNick = discordStatus.minecraft_username || "";
+  discordDisplayName.textContent = displayName;
+  discordMinecraftNick.textContent = minecraftNick ? `ник · ${minecraftNick}` : "ник недоступен";
+  usernameInput.value = minecraftNick;
+  if (/^[A-Za-z0-9_]{3,16}$/.test(minecraftNick)) {
+    localStorage.setItem("a-project-username", minecraftNick);
+  }
+
+  if (discordStatus.avatar_url) {
+    discordAvatar.hidden = false;
+    discordAvatar.src = discordStatus.avatar_url;
+    discordAvatar.alt = displayName;
+  } else {
+    discordAvatar.hidden = true;
+    discordAvatar.removeAttribute("src");
+    discordAvatar.alt = "";
+  }
+}
+
+async function refreshDiscordAuth() {
+  const status = await invoke("get_discord_auth_status");
+  applyDiscordStatus(status);
+  return status;
+}
+
+async function startDiscordLogin() {
+  if (busy || discordLoginPending) return;
+  try {
+    discordLoginPending = true;
+    applyDiscordStatus(discordStatus);
+    addLog("Ожидание Discord OAuth…");
+    const status = await invoke("start_discord_login");
+    discordLoginPending = false;
+    applyDiscordStatus(status);
+    showToast("Вход через Discord выполнен.");
+    addLog(`Discord: ${status.minecraft_username || status.username || "ok"}`);
+  } catch (error) {
+    discordLoginPending = false;
+    showToast(String(error), true);
+    addLog(`Discord-вход не удался. ${error}`, "error");
+    try {
+      await refreshDiscordAuth();
+    } catch (_) {
+      applyDiscordStatus({ ...discordStatus, logged_in: false });
+    }
+  }
+}
+
+async function logoutDiscord() {
+  if (busy) return;
+  try {
+    const status = await invoke("logout_discord");
+    applyDiscordStatus(status);
+    showToast("Discord-сессия удалена.");
+    addLog("Выход из Discord.");
+  } catch (error) {
+    showToast(String(error), true);
+    addLog(`Не удалось выйти из Discord. ${error}`, "error");
+  }
+}
+
 async function startGame() {
   if (busy) return;
-  const username = usernameInput.value.trim();
+  if (discordStatus.configured && !discordStatus.logged_in) {
+    showToast("Сначала войди через Discord.", true);
+    discordLoginButton.focus();
+    return;
+  }
+
+  const username = discordStatus.configured
+    ? (discordStatus.minecraft_username || "").trim()
+    : usernameInput.value.trim();
   if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
-    showToast("Ник должен содержать от 3 до 16 символов.", true);
-    usernameInput.focus();
+    showToast(
+      discordStatus.configured
+        ? "Ник из Discord не подходит для Minecraft. Выйди и войди снова."
+        : "Ник должен содержать от 3 до 16 символов.",
+      true
+    );
+    if (!discordStatus.configured) usernameInput.focus();
     return;
   }
   if (!selectedBuildId) {
@@ -718,6 +837,35 @@ async function init() {
   }
 
   try {
+    await refreshDiscordAuth();
+  } catch (error) {
+    applyDiscordStatus({
+      configured: false,
+      logged_in: false,
+      discord_id: null,
+      username: null,
+      global_name: null,
+      avatar_url: null,
+      minecraft_username: null
+    });
+    console.warn("Could not read Discord auth status", error);
+  }
+
+  await listen("discord-auth-changed", (event) => {
+    discordLoginPending = false;
+    applyDiscordStatus(event.payload);
+    showToast("Вход через Discord выполнен.");
+    addLog(`Discord: ${event.payload?.minecraft_username || event.payload?.username || "ok"}`);
+  });
+  await listen("discord-auth-error", (event) => {
+    discordLoginPending = false;
+    applyDiscordStatus({ ...discordStatus, logged_in: false });
+    const message = event.payload?.message || "Discord-вход не удался.";
+    showToast(String(message), true);
+    addLog(`Discord-вход не удался. ${message}`, "error");
+  });
+
+  try {
     if (await invoke("get_launcher_status")) setBusy(true);
   } catch (error) {
     console.warn("Could not read launcher status", error);
@@ -726,6 +874,8 @@ async function init() {
   $("nav-play").addEventListener("click", () => setPage("play"));
   $("nav-settings").addEventListener("click", () => setPage("settings"));
   $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
+  discordLoginButton.addEventListener("click", () => void startDiscordLogin());
+  discordLogoutButton.addEventListener("click", () => void logoutDiscord());
   buildSelect.addEventListener("click", (event) => {
     event.stopPropagation();
     toggleBuildDropdown();
@@ -781,17 +931,7 @@ async function init() {
   $("save-settings").addEventListener("click", saveSettings);
   $("check-updates").addEventListener("click", () => checkLauncherUpdate(false));
   $("install-update").addEventListener("click", installLauncherUpdate);
-  $("activity-toggle").addEventListener("click", () => {
-    setActivityOpen(!$("activity-panel").classList.contains("is-open"));
-  });
-  $("clear-log").addEventListener("click", (event) => {
-    event.stopPropagation();
-    activityLog.replaceChildren();
-    syncActivityCount();
-    addLog("Журнал очищен.");
-  });
   $("close-to-tray").addEventListener("change", syncCloseButtonTitle);
-  syncActivityCount();
   syncCloseButtonTitle();
   document.addEventListener("keydown", (event) => {
     if (event.target.matches("input, textarea, select") || event.altKey || event.ctrlKey || event.metaKey) return;
