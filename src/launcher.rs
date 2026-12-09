@@ -47,7 +47,7 @@ const MAX_NEWS_BODY_CHARS: usize = 4_000;
 const MAX_NEWS_AUTHOR_CHARS: usize = 64;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
-const SYNC_DOWNLOAD_WORKERS: usize = 4;
+const SYNC_DOWNLOAD_WORKERS: usize = 6;
 const SHA256_READ_BUFFER: usize = 256 * 1024;
 const ADOPTIUM_JRE_URL_TEMPLATE: &str = "https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk";
 
@@ -1086,9 +1086,19 @@ fn load_catalog(
 
     validate_https_url(DEFAULT_CATALOG_URL, "Каталог сборок")?;
     let cache_path = paths.cache.join("catalog-cache.json");
+    // Startup/launch: serve verified cache first. Manual refresh bypasses this.
+    if allow_cache_fallback {
+        if let Some(cached_catalog) = read_verified_catalog_cache(&cache_path) {
+            return Ok((
+                cached_catalog,
+                "Локальный кэш · подпись проверена".to_string(),
+            ));
+        }
+    }
+
     let client = http_client()?;
     let remote_result =
-        fetch_signed_json::<BuildCatalog>(&client, DEFAULT_CATALOG_URL, "каталог сборок").and_then(
+        fetch_signed_json::<BuildCatalog>(client, DEFAULT_CATALOG_URL, "каталог сборок").and_then(
             |(catalog, raw_json, signature_hex)| {
                 validate_remote_catalog(&catalog)?;
                 let cache = CatalogCache {
@@ -1104,9 +1114,6 @@ fn load_catalog(
     match remote_result {
         Ok(catalog) => Ok((catalog, "GitHub / HTTPS".to_string())),
         Err(remote_error) => {
-            // Startup and normal game launch may use the last valid catalog while
-            // offline. A user-triggered refresh must never report stale cache data
-            // as a successful refresh: surface the network/HTTP/JSON error instead.
             if allow_cache_fallback {
                 if let Some(cached_catalog) = read_verified_catalog_cache(&cache_path) {
                     return Ok((
@@ -1165,9 +1172,18 @@ fn load_news_feed(
     }
 
     validate_https_url(DEFAULT_NEWS_URL, "Лента новостей")?;
+    if allow_cache_fallback {
+        if let Some(cached) = read_verified_news_cache(cache_path) {
+            return Ok((
+                cached,
+                "Локальный кэш · подпись проверена".to_string(),
+            ));
+        }
+    }
+
     let client = http_client()?;
     let remote_result =
-        fetch_signed_json::<NewsFeedDocument>(&client, DEFAULT_NEWS_URL, "лента новостей").and_then(
+        fetch_signed_json::<NewsFeedDocument>(client, DEFAULT_NEWS_URL, "лента новостей").and_then(
             |(document, raw_json, signature_hex)| {
                 validate_news_feed(&document)?;
                 let cache = NewsCache {
@@ -1207,7 +1223,6 @@ fn load_news_feed(
                     || detail_lower.contains("dns")
                     || detail.contains("HTTP-ошибку")
                     || detail.contains("Не удалось скачать");
-                // Soft-empty only for unpublished feed / network — never for bad signatures.
                 if missing_or_network && !signature_problem {
                     return Ok((
                         NewsFeedDocument {
@@ -1313,9 +1328,16 @@ fn load_build_manifest(
         .cache
         .join("manifests")
         .join(format!("{}.json", entry.id));
+    if let Some(manifest) = read_verified_manifest_cache(entry, config, &cache_path) {
+        let catalog_version = entry.version.trim();
+        if catalog_version.is_empty() || manifest.version.trim() == catalog_version {
+            return Ok(manifest);
+        }
+    }
+
     let client = http_client()?;
     let remote_result = fetch_signed_json::<BuildManifest>(
-        &client,
+        client,
         &entry.manifest_url,
         &format!("манифест сборки {}", entry.id),
     )
@@ -1769,7 +1791,7 @@ fn merge_directory_without_overwrite(source: &Path, destination: &Path) -> Resul
             fs::create_dir_all(&target)?;
         } else if entry.file_type().is_file() {
             if target.exists() {
-                if !target.is_file() || sha256_file(entry.path())? != sha256_file(&target)? {
+                if !target.is_file() || !same_file_bytes(entry.path(), &target)? {
                     return Ok(false);
                 }
             } else {
@@ -1931,10 +1953,20 @@ fn ensure_forge_installer(
     );
     emit_progress(app, "forge", "Скачиваем установщик Forge…", 64, "running");
     let client = http_client()?;
-    let bytes = download_bytes_limited(client, &url, MAX_DOWNLOAD_BYTES, "Forge installer")?;
-    validate_forge_installer_bytes(&bytes)
-        .context("Forge Maven вернул архив без обязательного install_profile.json")?;
-    atomic_write(&installer_path, &bytes)
+    let (temp, _) = stream_download_to_temp(
+        client,
+        &url,
+        MAX_DOWNLOAD_BYTES,
+        "Forge installer",
+        &installer_path,
+    )?;
+    if let Err(error) = validate_forge_installer_archive(&temp)
+        .context("Forge Maven вернул архив без обязательного install_profile.json")
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    commit_temp_file(&temp, &installer_path)
         .context("Не удалось безопасно сохранить установщик Forge")?;
     Ok(installer_path)
 }
@@ -2105,10 +2137,13 @@ fn sync_manifest_files(
         let destination = instance.game.join(&relative);
         let expected = file.sha256.to_ascii_lowercase();
         let path_key = file.path.to_ascii_lowercase();
-        let current_hash = if destination.is_file() {
-            Some(sha256_file(&destination)?)
-        } else {
+        let current_hash = if !destination.is_file() {
             None
+        } else if old_map.get(&path_key).is_some_and(|known| known == &expected) {
+            // Previous successful sync recorded this exact hash for the path.
+            Some(expected.clone())
+        } else {
+            Some(sha256_file(&destination)?)
         };
         if current_hash.as_deref() == Some(expected.as_str()) {
             continue;
@@ -2132,8 +2167,7 @@ fn sync_manifest_files(
             81,
             "running",
         );
-        let downloaded = download_managed_files_parallel(app, &pending)?;
-        for (job, bytes) in downloaded {
+        for job in &pending {
             if job.destination.is_file() {
                 let tracked_hash = old_map.get(&job.path_key);
                 let was_locally_modified = tracked_hash
@@ -2143,9 +2177,8 @@ fn sync_manifest_files(
                     backup_local_file(&instance.base, &job.destination, &job.relative)?;
                 }
             }
-            atomic_write(&job.destination, &bytes)
-                .with_context(|| format!("Не удалось сохранить {}", job.path))?;
         }
+        download_managed_files_parallel(app, &pending)?;
     }
 
     // Remove files that were managed by the previous manifest but are no longer
@@ -2181,41 +2214,14 @@ fn sync_manifest_files(
 fn download_managed_files_parallel(
     app: &AppHandle,
     pending: &[PendingManagedDownload],
-) -> Result<Vec<(PendingManagedDownload, Vec<u8>)>> {
+) -> Result<()> {
     if pending.is_empty() {
-        return Ok(Vec::new());
-    }
-    if pending.len() == 1 {
-        let job = &pending[0];
-        let client = http_client()?;
-        let bytes = download_bytes_limited(client, &job.url, MAX_DOWNLOAD_BYTES, &job.path)?;
-        let actual_hash = encode_hex(&Sha256::digest(&bytes)[..]);
-        if actual_hash != job.expected {
-            bail!(
-                "SHA-256 не совпадает для {}. Ожидался {}, получен {}",
-                job.path,
-                job.expected,
-                actual_hash
-            );
-        }
-        return Ok(vec![(
-            PendingManagedDownload {
-                path: job.path.clone(),
-                url: job.url.clone(),
-                expected: job.expected.clone(),
-                relative: job.relative.clone(),
-                destination: job.destination.clone(),
-                current_hash: job.current_hash.clone(),
-                path_key: job.path_key.clone(),
-            },
-            bytes,
-        )]);
+        return Ok(());
     }
 
     let total = pending.len();
     let queue = Arc::new(Mutex::new(pending.iter().cloned().collect::<VecDeque<_>>()));
     let completed = Arc::new(AtomicUsize::new(0));
-    let results = Arc::new(Mutex::new(Vec::with_capacity(total)));
     let first_error = Arc::new(Mutex::new(None::<anyhow::Error>));
     let workers = SYNC_DOWNLOAD_WORKERS.min(total);
 
@@ -2223,7 +2229,6 @@ fn download_managed_files_parallel(
         for _ in 0..workers {
             let queue = Arc::clone(&queue);
             let completed = Arc::clone(&completed);
-            let results = Arc::clone(&results);
             let first_error = Arc::clone(&first_error);
             let app = app.clone();
             scope.spawn(move || {
@@ -2243,11 +2248,16 @@ fn download_managed_files_parallel(
                         guard.pop_front()
                     };
                     let Some(job) = job else { break };
-                    let download = (|| -> Result<Vec<u8>> {
-                        let bytes =
-                            download_bytes_limited(client, &job.url, MAX_DOWNLOAD_BYTES, &job.path)?;
-                        let actual_hash = encode_hex(&Sha256::digest(&bytes)[..]);
+                    let download = (|| -> Result<()> {
+                        let (temp, actual_hash) = stream_download_to_temp(
+                            client,
+                            &job.url,
+                            MAX_DOWNLOAD_BYTES,
+                            &job.path,
+                            &job.destination,
+                        )?;
                         if actual_hash != job.expected {
+                            let _ = fs::remove_file(&temp);
                             bail!(
                                 "SHA-256 не совпадает для {}. Ожидался {}, получен {}",
                                 job.path,
@@ -2255,10 +2265,12 @@ fn download_managed_files_parallel(
                                 actual_hash
                             );
                         }
-                        Ok(bytes)
+                        commit_temp_file(&temp, &job.destination)
+                            .with_context(|| format!("Не удалось сохранить {}", job.path))?;
+                        Ok(())
                     })();
                     match download {
-                        Ok(bytes) => {
+                        Ok(()) => {
                             let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
                             let percent =
                                 81 + (((done as u16) * 12) / total.max(1) as u16).min(12) as u8;
@@ -2269,10 +2281,6 @@ fn download_managed_files_parallel(
                                 percent,
                                 "running",
                             );
-                            results
-                                .lock()
-                                .expect("download results mutex")
-                                .push((job, bytes));
                         }
                         Err(error) => {
                             let mut slot = first_error.lock().expect("download error mutex");
@@ -2290,9 +2298,7 @@ fn download_managed_files_parallel(
     if let Some(error) = first_error.lock().expect("download error mutex").take() {
         return Err(error);
     }
-    let mut downloaded = std::mem::take(&mut *results.lock().expect("download results mutex"));
-    downloaded.sort_by(|left, right| left.0.path_key.cmp(&right.0.path_key));
-    Ok(downloaded)
+    Ok(())
 }
 
 fn backup_local_file(instance_root: &Path, source: &Path, relative: &Path) -> Result<()> {
@@ -2449,8 +2455,6 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
     );
     let url = ADOPTIUM_JRE_URL_TEMPLATE.replace("{major}", &major.to_string());
     let client = http_client()?;
-    let archive_bytes = download_bytes_limited(client, &url, MAX_DOWNLOAD_BYTES, "архив Java")?;
-
     let parent = java_root
         .parent()
         .ok_or_else(|| anyhow!("У папки Java отсутствует родительский каталог"))?;
@@ -2459,8 +2463,21 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let archive_path = parent.join(format!(".runtime-java{major}.download-{stamp}.zip"));
     let staging = parent.join(format!(".runtime-java{major}.staging-{stamp}"));
     let backup = parent.join(format!(".runtime-java{major}.backup-{stamp}"));
+
+    let (temp_archive, _) = stream_download_to_temp(
+        client,
+        &url,
+        MAX_DOWNLOAD_BYTES,
+        "архив Java",
+        &archive_path,
+    )?;
+    if let Err(error) = commit_temp_file(&temp_archive, &archive_path) {
+        let _ = fs::remove_file(&temp_archive);
+        return Err(error).context("Не удалось сохранить архив Java");
+    }
 
     let install_result = (|| -> Result<PathBuf> {
         fs::create_dir(&staging)?;
@@ -2471,7 +2488,7 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
             10,
             "running",
         );
-        extract_java_archive(&archive_bytes, &staging)?;
+        extract_java_archive(&archive_path, &staging)?;
         let staged_java = find_java_exe(&staging)
             .ok_or_else(|| anyhow!("В архиве Temurin не найден java.exe"))?;
         verify_java_runtime(&staged_java, major)
@@ -2506,19 +2523,21 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
         Ok(active_java)
     })();
 
+    let _ = fs::remove_file(&archive_path);
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
     install_result
 }
 
-fn extract_java_archive(bytes: &[u8], destination: &Path) -> Result<()> {
+fn extract_java_archive(archive_path: &Path, destination: &Path) -> Result<()> {
     const MAX_ENTRIES: usize = 100_000;
     const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-    let cursor = Cursor::new(bytes);
+    let archive_file = File::open(archive_path)
+        .with_context(|| format!("Не удалось открыть архив Java {}", archive_path.display()))?;
     let mut archive =
-        ZipArchive::new(cursor).context("Скачанный файл Java не является ZIP-архивом")?;
+        ZipArchive::new(archive_file).context("Скачанный файл Java не является ZIP-архивом")?;
     if archive.len() > MAX_ENTRIES {
         bail!("Архив Java содержит слишком много элементов.");
     }
@@ -2679,6 +2698,15 @@ fn http_client() -> Result<&'static Client> {
     Ok(CLIENT.get_or_init(|| built))
 }
 
+fn same_file_bytes(left: &Path, right: &Path) -> Result<bool> {
+    let left_meta = fs::metadata(left)?;
+    let right_meta = fs::metadata(right)?;
+    if left_meta.len() != right_meta.len() {
+        return Ok(false);
+    }
+    Ok(sha256_file(left)? == sha256_file(right)?)
+}
+
 fn download_bytes_limited(
     client: &Client,
     url: &str,
@@ -2703,7 +2731,10 @@ fn download_bytes_limited(
             max_bytes / (1024 * 1024)
         );
     }
-    let mut bytes = Vec::new();
+    let mut bytes = match response.content_length() {
+        Some(size) if size <= max_bytes as u64 => Vec::with_capacity(size as usize),
+        _ => Vec::new(),
+    };
     response
         .take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
@@ -2715,6 +2746,140 @@ fn download_bytes_limited(
         );
     }
     Ok(bytes)
+}
+
+fn stream_download_to_temp(
+    client: &Client,
+    url: &str,
+    max_bytes: usize,
+    label: &str,
+    destination: &Path,
+) -> Result<(PathBuf, String)> {
+    let response = client
+        .get(url)
+        .send()
+        .with_context(|| format!("Не удалось скачать {label}: {url}"))?
+        .error_for_status()
+        .with_context(|| format!("Сервер вернул HTTP-ошибку при скачивании {label}"))?;
+    if response.url().scheme() != "https" {
+        bail!("Ссылка {label} перенаправила на небезопасный HTTP-адрес. Разрешён только HTTPS.");
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > max_bytes as u64)
+    {
+        bail!(
+            "Размер {label} превышает допустимый лимит {} МБ.",
+            max_bytes / (1024 * 1024)
+        );
+    }
+
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let filename = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = destination.with_file_name(format!(".{filename}.{stamp}.download"));
+
+    let write_result = (|| -> Result<String> {
+        let mut temporary = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .with_context(|| format!("Не удалось создать временный файл {}", temp.display()))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0_usize;
+        let mut buffer = vec![0_u8; SHA256_READ_BUFFER];
+        let mut body = response;
+        loop {
+            let count = body
+                .read(&mut buffer)
+                .with_context(|| format!("Не удалось прочитать {label}"))?;
+            if count == 0 {
+                break;
+            }
+            total = total
+                .checked_add(count)
+                .ok_or_else(|| anyhow!("Размер {label} переполнен"))?;
+            if total > max_bytes {
+                bail!(
+                    "Размер {label} превышает допустимый лимит {} МБ.",
+                    max_bytes / (1024 * 1024)
+                );
+            }
+            hasher.update(&buffer[..count]);
+            temporary
+                .write_all(&buffer[..count])
+                .with_context(|| format!("Не удалось записать {label}"))?;
+        }
+        temporary.sync_all()?;
+        Ok(encode_hex(&hasher.finalize()[..]))
+    })();
+
+    match write_result {
+        Ok(hash) => Ok((temp, hash)),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error)
+        }
+    }
+}
+
+fn commit_temp_file(temp: &Path, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+
+    if path.exists() {
+        let backup = path.with_file_name(format!(".{filename}.{stamp}.bak"));
+        fs::rename(path, &backup).with_context(|| {
+            let _ = fs::remove_file(temp);
+            format!(
+                "Не удалось временно сохранить старый файл {}",
+                path.display()
+            )
+        })?;
+        match fs::rename(temp, path) {
+            Ok(()) => {
+                let _ = fs::remove_file(backup);
+                Ok(())
+            }
+            Err(error) => {
+                let restore = fs::rename(&backup, path);
+                let _ = fs::remove_file(temp);
+                match restore {
+                    Ok(()) => Err(error).with_context(|| {
+                        format!("Не удалось заменить файл {}", path.display())
+                    }),
+                    Err(restore_error) => Err(error).with_context(|| {
+                        format!(
+                            "Не удалось заменить файл {} и восстановить резервную копию: {restore_error}",
+                            path.display()
+                        )
+                    }),
+                }
+            }
+        }
+    } else {
+        fs::rename(temp, path).with_context(|| {
+            let _ = fs::remove_file(temp);
+            format!("Не удалось сохранить файл {}", path.display())
+        })
+    }
 }
 
 fn cache_busted_metadata_url(raw_url: &str) -> Result<Url> {
@@ -2805,28 +2970,39 @@ fn fetch_signed_json<T: DeserializeOwned>(
 ) -> Result<(T, String, String)> {
     validate_https_url(url, label)?;
 
-    // Signatures are detached sidecars: catalog/index.json.sig,
-    // manifests/main.json.sig, etc. Both requests are cache-busted independently.
+    // Signatures are detached sidecars. Fetch JSON and .sig in parallel.
     let json_url = cache_busted_metadata_url(url)?;
-    let json_bytes = download_bytes_limited(client, json_url.as_str(), MAX_METADATA_BYTES, label)?;
-    let raw_json = String::from_utf8(json_bytes)
-        .with_context(|| format!("Подписанный файл {label} не является UTF-8 текстом"))?;
-
     let signature_base_url = detached_signature_url(url)?;
     let signature_url = cache_busted_metadata_url(signature_base_url.as_str())?;
-    let signature_bytes = download_bytes_limited(
-        client,
-        signature_url.as_str(),
-        4 * 1024,
-        &format!("подпись {label}"),
-    )?;
+    let json_url_owned = json_url.as_str().to_string();
+    let signature_url_owned = signature_url.as_str().to_string();
+    let label_owned = label.to_string();
+    let sig_label = format!("подпись {label}");
+
+    let (json_result, signature_result) = thread::scope(|scope| {
+        let json_handle = scope.spawn(|| {
+            download_bytes_limited(client, &json_url_owned, MAX_METADATA_BYTES, &label_owned)
+        });
+        let signature_handle = scope.spawn(|| {
+            download_bytes_limited(client, &signature_url_owned, 4 * 1024, &sig_label)
+        });
+        (
+            json_handle.join().unwrap_or_else(|_| Err(anyhow!("Поток загрузки JSON завершился аварийно"))),
+            signature_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("Поток загрузки подписи завершился аварийно"))),
+        )
+    });
+
+    let json_bytes = json_result?;
+    let signature_bytes = signature_result?;
+    let raw_json = String::from_utf8(json_bytes)
+        .with_context(|| format!("Подписанный файл {label} не является UTF-8 текстом"))?;
     let signature_hex = String::from_utf8(signature_bytes)
         .with_context(|| format!("Подпись {label} не является UTF-8 текстом"))?
         .trim()
         .to_string();
 
-    // Verify the exact downloaded bytes before parsing the JSON and before using any URL
-    // from the manifest to download mods/configuration files.
     let parsed = parse_verified_json::<T>(&raw_json, &signature_hex, label)?;
     Ok((parsed, raw_json, signature_hex))
 }
