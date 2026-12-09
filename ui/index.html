@@ -27,7 +27,7 @@
         </button>
       </nav>
       <div class="sidebar-spacer"></div>
-      <span class="launcher-version" id="launcher-version">v0.5.2</span>
+      <span class="launcher-version" id="launcher-version">v0.5.3</span>
     </aside>
 
     <div class="main-shell">
@@ -66,7 +66,7 @@
                   </select>
                 </label>
                 <label class="field field-username" for="username">
-                  <span>Игровой ник</span>
+                  <span>Игровой ник · временно без Discord</span>
                   <input id="username" type="text" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Введите ник">
                 </label>
               </div>
@@ -77,7 +77,7 @@
                   <span id="play-button-label">Играть</span>
                 </button>
                 <button class="secondary-button" id="mods-button" type="button">
-                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><path d="M3.5 5h.01M3.5 10h.01M3.5 15h.01"/></svg>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r="1.1"/><circle cx="3.5" cy="10" r="1.1"/><circle cx="3.5" cy="15" r="1.1"/></svg>
                   <span>Список модов</span>
                 </button>
               </div>
@@ -105,21 +105,13 @@
               </details>
             </section>
 
-            <aside class="overview-column" aria-label="Обзор сборки">
-              <div class="overview-heading">
-                <h2>Обзор</h2>
-                <span class="overview-badge" id="overview-badge" hidden>Рекомендуемая</span>
+            <aside class="news-column" aria-label="Новости">
+              <div class="news-heading">
+                <h2>Новости</h2>
+                <button class="text-button" id="refresh-news" type="button">Обновить</button>
               </div>
-              <dl class="overview-facts">
-                <div><dt>Версия сборки</dt><dd id="overview-version">—</dd></div>
-                <div><dt>Каталог</dt><dd id="overview-source">—</dd></div>
-                <div><dt>Идентификатор</dt><dd id="overview-id">—</dd></div>
-              </dl>
-              <p class="overview-note" id="overview-note">Выбери сборку, чтобы увидеть её детали.</p>
-              <div class="overview-actions">
-                <button class="secondary-button overview-action" id="overview-mods" type="button">Моды</button>
-                <button class="secondary-button overview-action" id="overview-service" type="button">Сервис</button>
-              </div>
+              <div class="news-state" id="news-state">Загружаем новости…</div>
+              <ul class="news-list" id="news-list" aria-label="Лента новостей"></ul>
             </aside>
           </div>
         </section>
@@ -254,10 +246,6 @@
         </section>
       </main>
 
-      <footer class="main-footer">
-        <span>A-Project Launcher</span>
-        <span>Windows</span>
-      </footer>
     </div>
   </div>
 

@@ -87,6 +87,11 @@ fn get_local_build_statuses() -> Result<Vec<launcher::LocalBuildStatus>, String>
 }
 
 #[tauri::command]
+fn get_news_feed(force_refresh: bool) -> Result<launcher::NewsFeedResponse, String> {
+    launcher::get_news_feed(force_refresh).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
 fn get_install_diagnostics(build_id: String) -> Result<launcher::InstallDiagnostics, String> {
     launcher::get_install_diagnostics(&build_id).map_err(|error| format!("{error:#}"))
 }
@@ -95,6 +100,11 @@ fn get_install_diagnostics(build_id: String) -> Result<launcher::InstallDiagnost
 fn open_launcher_target(target: String, build_id: Option<String>) -> Result<(), String> {
     launcher::open_launcher_target(&target, build_id.as_deref())
         .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn open_https_url(url: String) -> Result<(), String> {
+    launcher::open_https_url(&url).map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
@@ -201,7 +211,7 @@ async fn install_launcher_update(
         .ok_or_else(|| "Сначала проверьте наличие обновлений.".to_string())?;
 
     let progress_app = app.clone();
-    update
+    if let Err(error) = update
         .download_and_install(
             move |chunk_length, content_length| {
                 let _ = progress_app.emit(
@@ -215,7 +225,16 @@ async fn install_launcher_update(
             || {},
         )
         .await
-        .map_err(|error| format!("Не удалось установить обновление: {error}"))?;
+    {
+        // Update handle is consumed by download_and_install; force a fresh check.
+        *state
+            .pending
+            .lock()
+            .map_err(|_| "Не удалось сбросить состояние обновления".to_string())? = None;
+        return Err(format!(
+            "Не удалось установить обновление: {error}. Нажмите «Проверить» и повторите установку."
+        ));
+    }
 
     // On Windows the updater installer normally exits the app itself. This
     // restart path also covers platforms where a manual relaunch is required.
@@ -234,8 +253,10 @@ fn main() {
             select_build,
             get_build_mods,
             get_local_build_statuses,
+            get_news_feed,
             get_install_diagnostics,
             open_launcher_target,
+            open_https_url,
             get_launcher_status,
             start_game,
             check_launcher_update,

@@ -1,17 +1,23 @@
-# A-Project Launcher 0.5.0
+# A-Project Launcher 0.5.3
 
-Windows x64 Minecraft launcher built with Rust + Tauri 2. UI is intentionally minimal. Authentication is offline username-only; the server must allow offline-mode connections.
+Windows x64 Minecraft launcher built with Rust + Tauri 2. UI is intentionally minimal.
+
+Authentication is still **offline username-only** (temporary). Discord OAuth + ArcLight join-ticket is planned — see `docs/discord-auth-arclight.txt` and `docs/roadmap-plan.txt`. Until then the game server must allow offline-mode connections.
+
+Admin operations (keys, news sync, release checklist): `docs/admin-runbook.txt`.
 
 ## What's included
 
 - A remote build catalog (`catalog/index.json`) with multiple named profiles.
+- Signed news feed (`news/index.json`) on the main screen; Discord → JSON via `tools/sync-discord-news.ps1` (bot token never ships in the client).
 - Separate Minecraft version profiles and game directories for each build ID.
 - Shared Minecraft `assets/` and `libraries/` storage across builds using Windows NTFS junctions; profile `versions/`, mods, configs, worlds and saves remain isolated.
 - Per-build manifests defining Minecraft, Forge, Java and managed files.
 - Incremental file synchronization by SHA-256.
 - Safe cleanup: only previously managed files that still match their recorded hash are removed.
 - Local modifications to files that need replacing are backed up under the build's `backups/` directory.
-- Catalog and manifest caching for temporary network failures during startup/game launch. Manual catalog refresh bypasses stale-cache fallback and reports remote errors clearly.
+- Catalog, manifest and news caching for temporary network failures during startup/game launch. Manual refresh bypasses stale-cache fallback and reports remote errors clearly.
+- Service page: local install status, diagnostics, open data/logs folders.
 - Tauri updater integration with mandatory signed updates.
 - Migration of the previous 0.3.x `minecraft/` and `instance/` folders into the `main` profile when possible. The old 0.3.x managed-mod list stored filenames but not hashes, so those legacy files are treated as unmanaged on first 0.4.x launch: this deliberately avoids deleting a file the player may have edited.
 - The Forge installer compatibility fix: verify the vanilla version JSON is installed in the target instance, then create/validate `launcher_profiles.json` before running the Forge client installer. The same preflight is repeated immediately before the installer process starts.
@@ -83,13 +89,15 @@ The archive contains examples in `distribution/`. Create a separate public repos
 A-Project-Distribution/
 ├── catalog/
 │   └── index.json
+├── news/
+│   └── index.json
 └── manifests/
     ├── main.json
     ├── technical.json
     └── experimental.json
 ```
 
-Copy `distribution/catalog/index.example.json` to `catalog/index.json`. Copy the manifest examples to real JSON files and replace `OWNER` and all placeholder hashes/URLs. The example manifests are templates only and will fail validation until every URL and SHA-256 is real.
+Copy `distribution/catalog/index.example.json` to `catalog/index.json`, `distribution/news/index.example.json` to `news/index.json`, and the manifest examples to real JSON files. Replace `OWNER` and all placeholder hashes/URLs. The example manifests are templates only and will fail validation until every URL and SHA-256 is real. Sign every JSON (including news) with `tools/sign-distribution.ps1`.
 
 Example catalog entry:
 
@@ -181,6 +189,7 @@ The sidecar file names are derived from the JSON URL:
 
 ```text
 catalog/index.json          -> catalog/index.json.sig
+news/index.json             -> news/index.json.sig
 manifests/main.json         -> manifests/main.json.sig
 manifests/technical.json    -> manifests/technical.json.sig
 ```
@@ -232,7 +241,7 @@ From the launcher source repository, run the signing helper and point it at the 
 .\tools\sign-distribution.ps1 -DistributionPath "C:\path\to\A-Project-Distribution"
 ```
 
-The script signs `catalog/index.json` and every `manifests/*.json`, creating a `.sig` file next to each JSON. Then commit and push the JSON files and their matching `.sig` files together in the Distribution repository. The private key remains in `%USERPROFILE%\.aproject\`.
+The script signs `catalog/index.json`, every `manifests/*.json`, and `news/index.json` (required since 0.5.3; use `-AllowMissingNews` only for legacy Dist checkouts). It creates a `.sig` sidecar next to each JSON. Commit and push the JSON files with their matching `.sig` files together. The private key remains in `%USERPROFILE%\.aproject\`.
 
 You can verify a signature locally with the helper executable:
 
@@ -245,7 +254,7 @@ Repeat the verification command for every manifest JSON. The verifier derives th
 
 ### Update the signed Distribution later
 
-Whenever you change any catalog or manifest JSON:
+Whenever you change any catalog, manifest, or news JSON:
 
 1. Pull the latest Distribution repository.
 2. Edit the JSON.
@@ -313,8 +322,8 @@ For each future release:
 4. Create and push a matching tag, for example:
 
 ```powershell
-git tag v0.5.1
-git push origin v0.5.1
+git tag v0.5.3
+git push origin v0.5.3
 ```
 
 5. Wait for the **Publish signed A-Project Launcher** workflow to complete. Confirm the GitHub Release contains the NSIS installer, its `.sig`, and `latest.json`.
@@ -322,18 +331,16 @@ git push origin v0.5.1
 
 Do not distribute a loose EXE produced by `cargo build --release` as the auto-update bootstrap. Install the NSIS setup generated by the signed release workflow.
 
-## Compatibility and limitations in 0.5.0
+## Compatibility and limitations in 0.5.3
 
 - Windows x64 only.
-- Offline username authentication only.
+- Offline username authentication only (temporary until Discord + ArcLight gate).
 - Forge is currently the only supported loader.
-- The default legacy profile remains Minecraft 1.20.1 / Forge 47.4.29.
-- Remote catalog and manifest URLs must be public HTTPS endpoints; this version does not implement GitHub token/private repository access.
-- Catalogs and manifests are fetched over HTTPS and must have valid Ed25519 detached signatures (`.sig` sidecars). The launcher verifies the signature over the exact JSON bytes before parsing the metadata, using the embedded `APROJECT_DISTRIBUTION_PUBLIC_KEY`. The signed raw JSON and signature are cached and re-verified during offline fallback. HTTPS-to-HTTP redirects are rejected; downloaded game files are SHA-256 checked against the manifest.
-- App self-update is integrated. It becomes active in signed release builds after the `TAURI_UPDATER_PUBLIC_KEY` repository variable and signing secrets are configured. Existing 0.4.x installations need a one-time manual installation of the first signed updater-enabled release; later versions can update in-app.
-- Remote Distribution metadata is fail-closed in 0.5.0: the catalog and every manifest must have a matching `.sig` file. Existing unsigned Distribution files must be signed before a 0.5.0 launcher can use them.
-- The Rust project could not be compiler-tested in the generation environment because Rust/Cargo are unavailable there. GitHub Actions must run `cargo test --all-targets` and a Windows build before the 0.5.0 release is treated as usable.
-
+- The default profile remains Minecraft 1.20.1 / Forge 47.4.29.
+- Remote catalog, manifest and news URLs must be public HTTPS endpoints; this version does not implement GitHub token/private repository access.
+- Catalogs, manifests and news are fetched over HTTPS and must have valid Ed25519 detached signatures (`.sig` sidecars). The launcher verifies the signature over the exact downloaded JSON bytes before parsing, using the embedded `APROJECT_DISTRIBUTION_PUBLIC_KEY`. Signed raw JSON and signatures are cached and re-verified during offline fallback. HTTPS-to-HTTP redirects are rejected; downloaded game files are SHA-256 checked against the manifest.
+- App self-update is integrated in signed release builds. Do not change the updater key pair without a migration plan — mismatched keys break in-app updates.
+- «Лаунчер-only» сервер без ArcLight join-ticket пока не обеспечен: offline-вход на сервере остаётся дырой до auth MVP.
 
 ## Forge installation preflight in 0.4.1
 

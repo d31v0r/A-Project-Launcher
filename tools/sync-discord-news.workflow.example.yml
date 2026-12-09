@@ -1,0 +1,58 @@
+# Пример автоматизации новостей. Скопируйте в ops/Distribution как sync-discord-news.yml.
+# Не храните bot token и private key в лаунчере.
+#
+# name: Sync Discord news
+# on:
+#   schedule:
+#     - cron: "0 */6 * * *"
+#   workflow_dispatch:
+# jobs:
+#   sync:
+#     runs-on: windows-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#         with:
+#           repository: d31v0r/A-Project-Distribution
+#           token: ${{ secrets.DISTRIBUTION_PUSH_TOKEN }}
+#       - uses: actions/checkout@v4
+#         with:
+#           repository: d31v0r/A-Project-Launcher
+#           path: launcher
+#       - name: Write Distribution signing key
+#         env:
+#           DISTRIBUTION_PRIVATE_KEY: ${{ secrets.DISTRIBUTION_PRIVATE_KEY }}
+#           DISTRIBUTION_PUBLIC_KEY: ${{ secrets.DISTRIBUTION_PUBLIC_KEY }}
+#         shell: pwsh
+#         run: |
+#           $keyDir = Join-Path $env:RUNNER_TEMP 'aproject-keys'
+#           New-Item -ItemType Directory -Force -Path $keyDir | Out-Null
+#           $privatePath = Join-Path $keyDir 'distribution-ed25519.private'
+#           $publicPath = Join-Path $keyDir 'distribution-ed25519.public'
+#           [System.IO.File]::WriteAllText($privatePath, $env:DISTRIBUTION_PRIVATE_KEY.Trim() + "`n")
+#           [System.IO.File]::WriteAllText($publicPath, $env:DISTRIBUTION_PUBLIC_KEY.Trim() + "`n")
+#           "PRIVATE_KEY_PATH=$privatePath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+#           "PUBLIC_KEY_PATH=$publicPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+#       - name: Sync and sign
+#         env:
+#           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+#         shell: pwsh
+#         run: |
+#           $dist = (Resolve-Path -LiteralPath '.').Path
+#           powershell -NoProfile -ExecutionPolicy Bypass -File .\launcher\tools\sync-discord-news.ps1 `
+#             -DistributionPath $dist `
+#             -ChannelId ${{ vars.DISCORD_NEWS_CHANNEL_ID }} `
+#             -GuildId ${{ vars.DISCORD_GUILD_ID }} `
+#             -Sign `
+#             -PrivateKeyPath $env:PRIVATE_KEY_PATH `
+#             -PublicKeyPath $env:PUBLIC_KEY_PATH
+#       - name: Commit
+#         shell: pwsh
+#         run: |
+#           git config user.name "a-project-news-bot"
+#           git config user.email "news-bot@users.noreply.github.com"
+#           git add news/index.json news/index.json.sig
+#           git diff --cached --quiet
+#           if ($LASTEXITCODE -ne 0) {
+#             git commit -m "Sync Discord news"
+#             git push
+#           }

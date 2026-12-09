@@ -5,7 +5,7 @@ const previewState = {
   resolution_width: 1280,
   resolution_height: 720,
   fullscreen: false,
-  launcher_version: "0.5.2",
+  launcher_version: "0.5.3",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 
@@ -86,7 +86,32 @@ async function previewInvoke(command, args = {}) {
         missing_count: build.id === "main" ? 0 : 1
       };
     }
+    case "get_news_feed":
+      return {
+        source: "Предпросмотр",
+        items: [
+          {
+            id: "preview-1",
+            title: "Открытие сезона",
+            body: "Сервер A-Project снова онлайн. Заходите через лаунчер и следите за обновлениями в Discord.",
+            author: "A-Project",
+            published_at: "2026-03-09T12:00:00Z",
+            url: null
+          },
+          {
+            id: "preview-2",
+            title: "Сборка обновлена",
+            body: "Основная сборка получила новые моды и фиксы. Список доступен в разделе «Моды».",
+            author: "Админ",
+            published_at: "2026-03-08T18:30:00Z",
+            url: null
+          }
+        ]
+      };
     case "open_launcher_target":
+      return null;
+    case "open_https_url":
+      if (args.url) window.open(args.url, "_blank", "noopener,noreferrer");
       return null;
     case "save_game_settings":
       Object.assign(previewState, {
@@ -130,7 +155,11 @@ const listen = hasTauri
       return () => { delete previewListeners[eventName]; };
     };
 
-const $ = (id) => document.getElementById(id);
+const $ = (id) => {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`В интерфейсе отсутствует элемент #${id}`);
+  return node;
+};
 const usernameInput = $("username");
 const buildSelect = $("build-select");
 const playButton = $("play-button");
@@ -140,6 +169,8 @@ let builds = [];
 let selectedBuildId = "";
 let catalogSource = "";
 let modsCache = [];
+let newsItems = [];
+let newsSource = "";
 let localBuildStatuses = [];
 let diagnosticsReport = null;
 let serviceSelectedBuildId = "";
@@ -196,10 +227,19 @@ function setBusy(value) {
   playButton.disabled = value || !selectedBuildId;
   usernameInput.disabled = value;
   buildSelect.disabled = value || builds.length === 0;
+  $("mods-button").disabled = value;
   $("refresh-builds").disabled = value;
   $("refresh-mods").disabled = value;
+  $("refresh-news").disabled = value;
   $("refresh-service").disabled = value;
   $("run-diagnostics").disabled = value;
+  $("select-service-build").disabled = value;
+  $("copy-diagnostics").disabled = value;
+  $("open-data").disabled = value;
+  $("open-logs").disabled = value;
+  $("open-instance").disabled = value;
+  $("open-game").disabled = value;
+  $("open-forge-log").disabled = value;
   $("memory-range").disabled = value;
   $("custom-resolution").disabled = value;
   $("resolution-width").disabled = value;
@@ -211,22 +251,116 @@ function setBusy(value) {
   $("play-button-label").textContent = value ? "Подготовка…" : "Играть";
 }
 
-function renderOverview(build) {
-  if (!build) {
-    $("overview-badge").hidden = true;
-    $("overview-version").textContent = "—";
-    $("overview-source").textContent = catalogSource || "—";
-    $("overview-id").textContent = "—";
-    $("overview-note").textContent = "Проверь подключение и обнови список сборок.";
+function formatNewsDate(value) {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return value || "";
+  return new Date(parsed).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function renderNews() {
+  const list = $("news-list");
+  const state = $("news-state");
+  list.replaceChildren();
+
+  if (newsItems.length === 0) {
+    state.textContent = newsSource
+      ? `Пока нет новостей · ${newsSource}`
+      : "Пока нет опубликованных новостей";
     return;
   }
 
-  $("overview-badge").hidden = !build.recommended;
-  $("overview-version").textContent = build.version || "—";
-  $("overview-source").textContent = catalogSource || "—";
-  $("overview-id").textContent = build.id;
-  $("overview-note").textContent = build.description
-    || `${build.minecraft_version || "Minecraft"} · Forge ${build.forge_version || "—"}`;
+  state.textContent = newsSource || "Discord";
+  for (const entry of newsItems) {
+    const row = document.createElement("li");
+    row.className = "news-item";
+
+    const meta = document.createElement("div");
+    meta.className = "news-meta";
+    const author = document.createElement("span");
+    author.className = "news-author";
+    author.textContent = entry.author || "A-Project";
+    const published = document.createElement("span");
+    published.textContent = formatNewsDate(entry.published_at);
+    meta.append(author, published);
+
+    const title = document.createElement("h3");
+    title.className = "news-title";
+    title.textContent = entry.title;
+
+    const body = document.createElement("p");
+    body.className = "news-body";
+    body.textContent = entry.body;
+
+    row.append(meta, title, body);
+    if (entry.url) {
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "news-link";
+      link.textContent = "Открыть в Discord";
+      link.addEventListener("click", () => {
+        void openHttpsUrl(entry.url);
+      });
+      row.append(link);
+    }
+    list.append(row);
+  }
+}
+
+async function openHttpsUrl(url) {
+  try {
+    await invoke("open_https_url", { url });
+  } catch (error) {
+    showToast(friendlyNewsError(error), true);
+    addLog(`Не удалось открыть ссылку. ${error}`, "error");
+  }
+}
+
+function friendlyNewsError(error) {
+  const text = String(error || "");
+  if (/подпись|signature|недействительн/i.test(text)) {
+    return "Лента новостей повреждена или подписана другим ключом. Попробуй позже.";
+  }
+  if (/публичн(ый|ого) ключ|APROJECT_DISTRIBUTION/i.test(text)) {
+    return "В этой сборке лаунчера не настроен ключ Distribution. Нужен подписанный релиз.";
+  }
+  if (/404|Not Found|нет такого|локального кэша нет/i.test(text)) {
+    return "Лента новостей ещё не опубликована. Обнови позже.";
+  }
+  if (/timed out|timeout|connection|сети|resolve|DNS|подключен/i.test(text)) {
+    return "Нет связи с сервером новостей. Попробуй позже.";
+  }
+  return "Не удалось загрузить новости. Попробуй обновить ленту.";
+}
+
+async function loadNews(forceRefresh = false) {
+  const button = $("refresh-news");
+  button.disabled = true;
+  $("news-state").textContent = "Загружаем новости…";
+
+  try {
+    const response = await invoke("get_news_feed", { forceRefresh });
+    newsItems = Array.isArray(response.items) ? response.items : [];
+    newsSource = response.source || "";
+    renderNews();
+    if (forceRefresh) showToast("Новости обновлены");
+  } catch (error) {
+    const message = friendlyNewsError(error);
+    if (newsItems.length === 0) {
+      $("news-list").replaceChildren();
+      $("news-state").textContent = message;
+    } else {
+      renderNews();
+      showToast(message, true);
+    }
+    addLog(`Новости: ${String(error)}`, "error");
+  } finally {
+    button.disabled = busy;
+  }
 }
 
 function renderBuild() {
@@ -236,7 +370,6 @@ function renderBuild() {
     $("main-subtitle").textContent = "";
     $("build-description").textContent = "Проверь подключение и обнови список сборок.";
     playButton.disabled = true;
-    renderOverview(null);
     return;
   }
 
@@ -252,7 +385,6 @@ function renderBuild() {
   if ($("page-mods").hidden === false) {
     $("mods-build-context").textContent = `${build.name}${build.version ? ` · ${build.version}` : ""}`;
   }
-  renderOverview(build);
 }
 
 async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) {
@@ -408,7 +540,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.2"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.3"}`;
   $("memory-range").value = Math.max(2, Math.min(12, Math.round((settings.memory_mb || 6144) / 1024)));
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -497,6 +629,20 @@ function handleProgress(payload) {
   }
   $("progress-message").textContent = payload.message || "";
 
+  if (payload.stage === "game-exited") {
+    setBusy(false);
+    $("play-button-label").textContent = "Играть";
+    $("progress-message").textContent = payload.message || "Игровая сессия завершена";
+    $("progress-fill").style.width = "0%";
+    if (payload.status === "error") {
+      addLog(payload.message || "Minecraft завершился с ошибкой", "error");
+      showToast(payload.message || "Minecraft завершился с ошибкой", true);
+    } else {
+      addLog(payload.message || "Minecraft был закрыт.");
+    }
+    return;
+  }
+
   if (payload.status === "error") {
     setBusy(false);
     $("error-message").textContent = payload.message || "Не удалось запустить Minecraft.";
@@ -507,12 +653,7 @@ function handleProgress(payload) {
     return;
   }
 
-  if (payload.stage === "game-exited") {
-    setBusy(false);
-    $("play-button-label").textContent = "Играть";
-    $("progress-message").textContent = "Игровая сессия завершена";
-    $("progress-fill").style.width = "0%";
-  } else if (payload.status === "success") {
+  if (payload.status === "success") {
     $("play-button-label").textContent = "Minecraft запущен";
     $("progress-fill").style.width = "100%";
     addLog(payload.message || "Minecraft запущен.", "success");
@@ -766,7 +907,11 @@ async function init() {
   if (!hasTauri) $("preview-indicator").hidden = false;
 
   const savedUsername = localStorage.getItem("a-project-username") || "";
-  if (savedUsername) usernameInput.value = savedUsername;
+  if (/^[A-Za-z0-9_]{3,16}$/.test(savedUsername)) {
+    usernameInput.value = savedUsername;
+  } else if (savedUsername) {
+    localStorage.removeItem("a-project-username");
+  }
 
   await listen("launcher-progress", (event) => handleProgress(event.payload));
   await listen("launcher-error-details", (event) => {
@@ -783,7 +928,7 @@ async function init() {
 
   try {
     await loadSettings();
-    await loadBuildCatalog(false);
+    await Promise.all([loadBuildCatalog(false), loadNews(false)]);
   } catch (error) {
     addLog(`Ошибка инициализации. ${error}`, "error");
   }
@@ -799,9 +944,8 @@ async function init() {
   $("nav-service").addEventListener("click", () => setPage("service"));
   $("nav-settings").addEventListener("click", () => setPage("settings"));
   $("mods-button").addEventListener("click", () => setPage("mods"));
-  $("overview-mods").addEventListener("click", () => setPage("mods"));
-  $("overview-service").addEventListener("click", () => setPage("service"));
   $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
+  $("refresh-news").addEventListener("click", () => loadNews(true));
   $("refresh-mods").addEventListener("click", () => loadMods(true));
   $("refresh-service").addEventListener("click", () => refreshServicePanel(true));
   $("select-service-build").addEventListener("click", () => selectServiceBuildForPlay());

@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo Testing and building A-Project Launcher 0.5.0...
+echo Testing and building A-Project Launcher 0.5.3...
 cargo test --all-targets
 if errorlevel 1 (
   echo.

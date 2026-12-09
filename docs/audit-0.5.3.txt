@@ -1,0 +1,44 @@
+Аудит A-Project Launcher 0.5.3 (2026-12-09)
+==========================================
+
+Закрыто в коде
+--------------
+- Ник: серверная валидация в run_launch_pipeline + main start_game
+- Сервис/диагностика: cache fallback каталога
+- Битый signed-cache больше не перекрывает remote-ошибку (? → Option)
+- Новости: лимиты полей, уникальность id, мягкая пустая лента при сети/404
+- open_https_url: rundll32 FileProtocolHandler, reject ", CR/LF/NUL
+- validate_https_url: длина, scheme, localhost, userinfo
+- HTTP-клиент: custom redirect policy, только HTTPS, лимит 5
+- config.json: sanitize memory/resolution/build_id/forge_version
+- build.rs: hex-проверка APROJECT_DISTRIBUTION_PUBLIC_KEY
+- CI build.yml: предупреждение/reject невалидного Distribution key
+- UI: game-exited больше не маскируется под «не удалось запустить»
+- UI: валидация сохранённого ника; setBusy блокирует сервис/моды
+- UI: $-helper падает явно при отсутствии DOM id
+- Updater install fail: ясное сообщение повторить «Проверить»
+- sync-discord-news.ps1: стабильный JSON-массив items
+- Example workflow убран из .github/workflows
+- payload/ui удалён
+
+Follow-up после аудитов subagent
+--------------------------------
+- Resolve-Path до Set-Location в sign/sync scripts
+- forge-log больше не создаёт директорию вместо файла лога
+- soft-empty новостей только для 404/сети, не для любых ошибок
+- sign требует news/index.json (-AllowMissingNews для legacy)
+- build.bat → 0.5.3; пример CI пишет ключ во tempfile
+
+Остаётся операционно (не код)
+-----------------------------
+- news/index.json ещё не на GitHub raw (404) — нужен push Distribution
+- Релиз 0.5.3: commit + tag + push Launcher
+- Auth Discord/ArcLight — следующий этап по roadmap
+
+Известные продуктовые ограничения
+---------------------------------
+- Offline-ник ≠ защита «только с лаунчера»
+- Windows x64 only
+- Три контура ключей нельзя смешивать (updater / distribution / future ticket)
+
+Тесты: cargo test --all-targets — OK

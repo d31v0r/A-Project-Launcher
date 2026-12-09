@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.3
+
+- Главный экран: лента новостей из подписанного `news/index.json` (синхронизация Discord: `tools/sync-discord-news.ps1`).
+- Убраны нижние подписи «A-Project Launcher» / «Windows»; исправлена иконка «Список модов».
+- Понятные ошибки ленты новостей; ник помечен как временный режим до Discord-login.
+- Документация: `docs/admin-runbook.txt`, `docs/roadmap-plan.txt`, `docs/discord-auth-arclight.txt`.
+- Устаревший `payload/ui` убран; пример cron: `tools/sync-discord-news.workflow.example.yml`.
+- Исправления: проверка ника на стороне Rust; кэш каталога для Сервиса/диагностики; битый кэш не маскирует remote-ошибку; лимиты полей новостей; Discord-ссылки через `open_https_url`; мягкий пустой feed если лента ещё не опубликована.
+- Аудит 0.5.3: безопасный open URL (rundll32), запрет localhost/credentials в HTTPS URL, HTTPS-only redirects, санитизация битого config.json, валидация Distribution pubkey в build.rs/CI, корректный UX при выходе Minecraft с ошибкой, блокировка сервис-кнопок во время запуска.
+
 ## 0.5.2
 
 - Сервис: кнопка «Выбрать для игры» переносит сборку на экран запуска.

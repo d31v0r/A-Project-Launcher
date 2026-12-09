@@ -21,6 +21,17 @@ fn main() {
                 );
             }
         }
+        if name == "APROJECT_DISTRIBUTION_PUBLIC_KEY" {
+            let trimmed = value.trim();
+            if !trimmed.is_empty()
+                && (trimmed.len() != 64 || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            {
+                panic!(
+                    "APROJECT_DISTRIBUTION_PUBLIC_KEY must be exactly 64 hex characters when set"
+                );
+            }
+            value = trimmed.to_string();
+        }
         println!("cargo:rustc-env={name}={value}");
     }
 

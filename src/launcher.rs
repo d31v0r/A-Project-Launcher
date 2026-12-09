@@ -26,6 +26,8 @@ const DEFAULT_MINECRAFT_VERSION: &str = "1.20.1";
 const DEFAULT_FORGE_VERSION: &str = "47.4.29";
 const DEFAULT_CATALOG_URL: &str =
     "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/catalog/index.json";
+const DEFAULT_NEWS_URL: &str =
+    "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/news/index.json";
 // Public Ed25519 key used to verify the exact bytes of the catalog and build manifests.
 // This key is public and is embedded from the GitHub Actions repository variable.
 const DISTRIBUTION_PUBLIC_KEY_HEX: &str = match option_env!("APROJECT_DISTRIBUTION_PUBLIC_KEY") {
@@ -38,6 +40,11 @@ const DEFAULT_UPDATER_ENDPOINT: &str = match option_env!("TAURI_UPDATER_ENDPOINT
 };
 const MAX_CATALOG_BUILDS: usize = 100;
 const MAX_MANIFEST_FILES: usize = 2_000;
+const MAX_NEWS_ITEMS: usize = 50;
+const MAX_NEWS_ID_CHARS: usize = 64;
+const MAX_NEWS_TITLE_CHARS: usize = 160;
+const MAX_NEWS_BODY_CHARS: usize = 4_000;
+const MAX_NEWS_AUTHOR_CHARS: usize = 64;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 const ADOPTIUM_JRE_URL_TEMPLATE: &str = "https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk";
@@ -141,6 +148,58 @@ pub struct InstallDiagnostics {
     pub forge_debug_log: Option<String>,
     pub ok_count: usize,
     pub missing_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NewsItem {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub published_at: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NewsFeedResponse {
+    pub items: Vec<NewsItem>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct NewsFeedDocument {
+    schema_version: u32,
+    source: String,
+    items: Vec<NewsFeedEntry>,
+}
+
+impl Default for NewsFeedDocument {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            source: String::new(),
+            items: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct NewsFeedEntry {
+    id: String,
+    title: String,
+    body: String,
+    author: String,
+    published_at: String,
+    url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct NewsCache {
+    source_url: String,
+    raw_json: String,
+    signature_hex: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -463,11 +522,42 @@ pub fn get_build_mods(build_id: &str) -> Result<BuildModsResponse> {
     })
 }
 
+pub fn get_news_feed(force_refresh: bool) -> Result<NewsFeedResponse> {
+    let paths = app_paths()?;
+    fs::create_dir_all(&paths.cache).context("Не удалось создать папку кэша")?;
+    let cache_path = paths.cache.join("news-cache.json");
+    let (document, source) = load_news_feed(&cache_path, !force_refresh)?;
+    validate_news_feed(&document)?;
+
+    let items = document
+        .items
+        .into_iter()
+        .take(MAX_NEWS_ITEMS)
+        .map(|entry| NewsItem {
+            id: entry.id,
+            title: entry.title,
+            body: entry.body,
+            author: entry.author,
+            published_at: entry.published_at,
+            url: entry.url.filter(|value| !value.trim().is_empty()),
+        })
+        .collect();
+
+    Ok(NewsFeedResponse {
+        items,
+        source: if document.source.trim().is_empty() {
+            source
+        } else {
+            document.source
+        },
+    })
+}
+
 pub fn get_local_build_statuses() -> Result<Vec<LocalBuildStatus>> {
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let config = load_or_create_config(&paths.config)?;
-    let (catalog, _) = load_catalog(&paths, &config, false)?;
+    let (catalog, _) = load_catalog(&paths, &config, true)?;
     validate_catalog(&catalog)?;
 
     let mut statuses = Vec::with_capacity(catalog.builds.len());
@@ -500,7 +590,7 @@ pub fn get_install_diagnostics(build_id: &str) -> Result<InstallDiagnostics> {
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let config = load_or_create_config(&paths.config)?;
-    let (catalog, _) = load_catalog(&paths, &config, false)?;
+    let (catalog, _) = load_catalog(&paths, &config, true)?;
     validate_catalog(&catalog)?;
     let entry = catalog
         .builds
@@ -634,12 +724,32 @@ pub fn open_launcher_target(target: &str, build_id: Option<&str>) -> Result<()> 
         "forge-log" => {
             let logs = paths.root.join("logs");
             fs::create_dir_all(&logs).context("Не удалось создать папку журналов")?;
-            logs.join("forge-installer.log")
+            let forge_log = logs.join("forge-installer.log");
+            // Never create the log path as a directory: that breaks later Forge installs.
+            if forge_log.is_file() {
+                forge_log
+            } else {
+                logs
+            }
         }
         _ => bail!("Неизвестная цель открытия: {target}"),
     };
 
     open_path_in_explorer(&resolved)
+}
+
+pub fn open_https_url(raw_url: &str) -> Result<()> {
+    let url = raw_url.trim();
+    validate_https_url(url, "Внешняя ссылка")?;
+    if url.bytes().any(|byte| matches!(byte, b'"' | b'\n' | b'\r' | 0)) {
+        bail!("Внешняя ссылка содержит недопустимые символы.");
+    }
+    // rundll32 avoids cmd.exe metacharacter splitting on &, |, etc.
+    Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .with_context(|| format!("Не удалось открыть ссылку {url}"))?;
+    Ok(())
 }
 
 fn open_path_in_explorer(path: &Path) -> Result<()> {
@@ -651,9 +761,27 @@ fn open_path_in_explorer(path: &Path) -> Result<()> {
         return Ok(());
     }
 
+    // If a stale mistaken directory exists where a log file should be, open the parent.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+        && path.is_dir()
+    {
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("Некорректный путь журнала {}", path.display()))?;
+        Command::new("explorer")
+            .arg(parent)
+            .spawn()
+            .with_context(|| format!("Не удалось открыть {}", parent.display()))?;
+        return Ok(());
+    }
+
     if !path.exists() {
         fs::create_dir_all(path)
             .with_context(|| format!("Не удалось создать {}", path.display()))?;
+    } else if !path.is_dir() {
+        bail!("{} существует и не является папкой.", path.display());
     }
     Command::new("explorer")
         .arg(path)
@@ -668,6 +796,11 @@ pub fn run_launch_pipeline(
     app: AppHandle,
     busy: Arc<AtomicBool>,
 ) -> Result<()> {
+    let username = username.trim().to_string();
+    if !valid_username(&username) {
+        bail!("Ник должен содержать от 3 до 16 символов: латиница, цифры и _.");
+    }
+
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let mut config = load_or_create_config(&paths.config)?;
@@ -972,20 +1105,12 @@ fn load_catalog(
             // Startup and normal game launch may use the last valid catalog while
             // offline. A user-triggered refresh must never report stale cache data
             // as a successful refresh: surface the network/HTTP/JSON error instead.
-            if allow_cache_fallback && cache_path.is_file() {
-                if let Ok(cache) = read_json::<CatalogCache>(&cache_path) {
-                    if cache.source_url == DEFAULT_CATALOG_URL {
-                        let cached_catalog = parse_verified_json::<BuildCatalog>(
-                            &cache.raw_json,
-                            &cache.signature_hex,
-                            "локальный кэш каталога",
-                        )?;
-                        validate_remote_catalog(&cached_catalog)?;
-                        return Ok((
-                            cached_catalog,
-                            "Локальный кэш · подпись проверена".to_string(),
-                        ));
-                    }
+            if allow_cache_fallback {
+                if let Some(cached_catalog) = read_verified_catalog_cache(&cache_path) {
+                    return Ok((
+                        cached_catalog,
+                        "Локальный кэш · подпись проверена".to_string(),
+                    ));
                 }
             }
             Err(remote_error).context(if allow_cache_fallback {
@@ -995,6 +1120,178 @@ fn load_catalog(
             })
         }
     }
+}
+
+fn read_verified_catalog_cache(cache_path: &Path) -> Option<BuildCatalog> {
+    if !cache_path.is_file() {
+        return None;
+    }
+    let cache = read_json::<CatalogCache>(cache_path).ok()?;
+    if cache.source_url != DEFAULT_CATALOG_URL {
+        return None;
+    }
+    let cached_catalog = parse_verified_json::<BuildCatalog>(
+        &cache.raw_json,
+        &cache.signature_hex,
+        "локальный кэш каталога",
+    )
+    .ok()?;
+    validate_remote_catalog(&cached_catalog).ok()?;
+    Some(cached_catalog)
+}
+
+fn load_news_feed(
+    cache_path: &Path,
+    allow_cache_fallback: bool,
+) -> Result<(NewsFeedDocument, String)> {
+    if is_placeholder_url(DEFAULT_NEWS_URL) {
+        return Ok((
+            NewsFeedDocument {
+                schema_version: 1,
+                source: "Локальный пример".to_string(),
+                items: vec![NewsFeedEntry {
+                    id: "welcome".to_string(),
+                    title: "Добро пожаловать в A-Project".to_string(),
+                    body: "Новости сервера появятся здесь после синхронизации канала Discord.".to_string(),
+                    author: "A-Project".to_string(),
+                    published_at: "2026-01-01T00:00:00Z".to_string(),
+                    url: None,
+                }],
+            },
+            "Локальный пример".to_string(),
+        ));
+    }
+
+    validate_https_url(DEFAULT_NEWS_URL, "Лента новостей")?;
+    let client = http_client()?;
+    let remote_result =
+        fetch_signed_json::<NewsFeedDocument>(&client, DEFAULT_NEWS_URL, "лента новостей").and_then(
+            |(document, raw_json, signature_hex)| {
+                validate_news_feed(&document)?;
+                let cache = NewsCache {
+                    source_url: DEFAULT_NEWS_URL.to_string(),
+                    raw_json,
+                    signature_hex,
+                };
+                write_json_atomic(cache_path, &cache)?;
+                Ok(document)
+            },
+        );
+
+    match remote_result {
+        Ok(document) => Ok((document, "Discord · Distribution".to_string())),
+        Err(remote_error) => {
+            if allow_cache_fallback {
+                if let Some(cached) = read_verified_news_cache(cache_path) {
+                    return Ok((
+                        cached,
+                        "Локальный кэш · подпись проверена".to_string(),
+                    ));
+                }
+                let detail = format!("{remote_error:#}");
+                let detail_lower = detail.to_ascii_lowercase();
+                let signature_problem = detail_lower.contains("подпись")
+                    || detail_lower.contains("signature")
+                    || detail_lower.contains("недействительн")
+                    || detail_lower.contains("ed25519")
+                    || detail_lower.contains("публичн")
+                    || detail_lower.contains("public key");
+                let missing_or_network = detail.contains("404")
+                    || detail_lower.contains("not found")
+                    || detail_lower.contains("error sending request")
+                    || detail_lower.contains("timed out")
+                    || detail_lower.contains("timeout")
+                    || detail_lower.contains("connection")
+                    || detail_lower.contains("dns")
+                    || detail.contains("HTTP-ошибку")
+                    || detail.contains("Не удалось скачать");
+                // Soft-empty only for unpublished feed / network — never for bad signatures.
+                if missing_or_network && !signature_problem {
+                    return Ok((
+                        NewsFeedDocument {
+                            schema_version: 1,
+                            source: "Лента временно недоступна".to_string(),
+                            items: Vec::new(),
+                        },
+                        "Лента недоступна".to_string(),
+                    ));
+                }
+            }
+            Err(remote_error).context(if allow_cache_fallback {
+                "Не удалось получить новости; локального кэша нет"
+            } else {
+                "Не удалось обновить новости. Старая лента не подставлялась"
+            })
+        }
+    }
+}
+
+fn read_verified_news_cache(cache_path: &Path) -> Option<NewsFeedDocument> {
+    if !cache_path.is_file() {
+        return None;
+    }
+    let cache = read_json::<NewsCache>(cache_path).ok()?;
+    if cache.source_url != DEFAULT_NEWS_URL {
+        return None;
+    }
+    let cached = parse_verified_json::<NewsFeedDocument>(
+        &cache.raw_json,
+        &cache.signature_hex,
+        "локальный кэш новостей",
+    )
+    .ok()?;
+    validate_news_feed(&cached).ok()?;
+    Some(cached)
+}
+
+fn validate_news_feed(document: &NewsFeedDocument) -> Result<()> {
+    if document.schema_version != 1 {
+        bail!(
+            "Неподдерживаемая версия ленты новостей: {}. Ожидалась 1.",
+            document.schema_version
+        );
+    }
+    if document.items.len() > MAX_NEWS_ITEMS {
+        bail!(
+            "В ленте новостей слишком много записей ({}). Лимит — {}.",
+            document.items.len(),
+            MAX_NEWS_ITEMS
+        );
+    }
+    let mut seen_ids = HashSet::new();
+    for entry in &document.items {
+        let id = entry.id.trim();
+        if id.is_empty() {
+            bail!("У новости не задан id.");
+        }
+        if id.chars().count() > MAX_NEWS_ID_CHARS {
+            bail!("У новости слишком длинный id (лимит {MAX_NEWS_ID_CHARS}).");
+        }
+        if !seen_ids.insert(id.to_string()) {
+            bail!("В ленте новостей повторяется id {id}.");
+        }
+        if entry.title.trim().is_empty() {
+            bail!("У новости {id} пустой заголовок.");
+        }
+        if entry.title.chars().count() > MAX_NEWS_TITLE_CHARS {
+            bail!("У новости {id} слишком длинный заголовок (лимит {MAX_NEWS_TITLE_CHARS}).");
+        }
+        if entry.body.trim().is_empty() {
+            bail!("У новости {id} пустой текст.");
+        }
+        if entry.body.chars().count() > MAX_NEWS_BODY_CHARS {
+            bail!("У новости {id} слишком длинный текст (лимит {MAX_NEWS_BODY_CHARS}).");
+        }
+        if entry.author.chars().count() > MAX_NEWS_AUTHOR_CHARS {
+            bail!("У новости {id} слишком длинный автор (лимит {MAX_NEWS_AUTHOR_CHARS}).");
+        }
+        if let Some(url) = &entry.url {
+            if !url.trim().is_empty() {
+                validate_https_url(url, &format!("Ссылка новости {id}"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn load_build_manifest(
@@ -1034,23 +1331,35 @@ fn load_build_manifest(
     match remote_result {
         Ok(manifest) => Ok(manifest),
         Err(remote_error) => {
-            if cache_path.is_file() {
-                if let Ok(cache) = read_json::<ManifestCache>(&cache_path) {
-                    if cache.source_url == entry.manifest_url {
-                        let cached_manifest = parse_verified_json::<BuildManifest>(
-                            &cache.raw_json,
-                            &cache.signature_hex,
-                            &format!("локальный кэш манифеста {}", entry.id),
-                        )?;
-                        let manifest = normalize_build_manifest(entry, config, cached_manifest);
-                        validate_build_manifest(entry, &manifest)?;
-                        return Ok(manifest);
-                    }
-                }
+            if let Some(manifest) = read_verified_manifest_cache(entry, config, &cache_path) {
+                return Ok(manifest);
             }
             Err(remote_error).context(format!("Не удалось загрузить манифест сборки {}", entry.id))
         }
     }
+}
+
+fn read_verified_manifest_cache(
+    entry: &BuildEntry,
+    config: &LauncherConfig,
+    cache_path: &Path,
+) -> Option<BuildManifest> {
+    if !cache_path.is_file() {
+        return None;
+    }
+    let cache = read_json::<ManifestCache>(cache_path).ok()?;
+    if cache.source_url != entry.manifest_url {
+        return None;
+    }
+    let cached_manifest = parse_verified_json::<BuildManifest>(
+        &cache.raw_json,
+        &cache.signature_hex,
+        &format!("локальный кэш манифеста {}", entry.id),
+    )
+    .ok()?;
+    let manifest = normalize_build_manifest(entry, config, cached_manifest);
+    validate_build_manifest(entry, &manifest).ok()?;
+    Some(manifest)
 }
 
 fn normalize_build_manifest(
@@ -1222,13 +1531,27 @@ fn is_placeholder_url(value: &str) -> bool {
 }
 
 fn validate_https_url(value: &str, label: &str) -> Result<()> {
+    let value = value.trim();
+    if value.len() > 2048 {
+        bail!("{label}: слишком длинный URL.");
+    }
     if !value.starts_with("https://") {
         bail!("{label}: разрешены только HTTPS-ссылки.");
     }
     let parsed =
         reqwest::Url::parse(value).with_context(|| format!("Некорректный URL ({label})"))?;
-    if parsed.host_str().is_none() {
-        bail!("Некорректный URL ({label}).");
+    if parsed.scheme() != "https" {
+        bail!("{label}: разрешены только HTTPS-ссылки.");
+    }
+    let host = parsed
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| anyhow!("Некорректный URL ({label})."))?;
+    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
+        bail!("{label}: локальные адреса запрещены.");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("{label}: URL с логином/паролем запрещены.");
     }
     Ok(())
 }
@@ -1922,10 +2245,10 @@ fn load_or_create_config(path: &Path) -> Result<LauncherConfig> {
         let has_legacy_urls = ["catalog_url", "updater_endpoint", "mod_manifest_url"]
             .iter()
             .any(|key| raw_config.get(*key).is_some());
-        let config: LauncherConfig = serde_json::from_value(raw_config)
+        let mut config: LauncherConfig = serde_json::from_value(raw_config)
             .with_context(|| format!("Некорректный JSON в {}", path.display()))?;
-        if has_legacy_urls {
-            // Remove obsolete, user-editable endpoint fields from existing config files.
+        let sanitized = sanitize_launcher_config(&mut config);
+        if has_legacy_urls || sanitized {
             write_json_atomic(path, &config)?;
         }
         return Ok(config);
@@ -1933,6 +2256,35 @@ fn load_or_create_config(path: &Path) -> Result<LauncherConfig> {
     let config = LauncherConfig::default();
     write_json_atomic(path, &config)?;
     Ok(config)
+}
+
+fn sanitize_launcher_config(config: &mut LauncherConfig) -> bool {
+    let defaults = LauncherConfig::default();
+    let mut changed = false;
+
+    if !(2048..=12288).contains(&config.memory_mb) || config.memory_mb % 1024 != 0 {
+        config.memory_mb = defaults.memory_mb;
+        changed = true;
+    }
+    if !(800..=7680).contains(&config.resolution_width) {
+        config.resolution_width = defaults.resolution_width;
+        changed = true;
+    }
+    if !(600..=4320).contains(&config.resolution_height) {
+        config.resolution_height = defaults.resolution_height;
+        changed = true;
+    }
+    if config.selected_build_id.trim().is_empty()
+        || validate_build_id(&config.selected_build_id).is_err()
+    {
+        config.selected_build_id = defaults.selected_build_id;
+        changed = true;
+    }
+    if config.forge_version.trim().is_empty() {
+        config.forge_version = defaults.forge_version;
+        changed = true;
+    }
+    changed
 }
 
 fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> {
@@ -2172,6 +2524,15 @@ fn http_client() -> Result<Client> {
         .user_agent(concat!("A-Project-Launcher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(600))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error(anyhow!("Слишком много HTTP-редиректов"));
+            }
+            if attempt.url().scheme() != "https" {
+                return attempt.error(anyhow!("Редирект на не-HTTPS запрещён"));
+            }
+            attempt.follow()
+        }))
         .build()?)
 }
 
@@ -2485,8 +2846,10 @@ mod tests {
         atomic_write, cache_busted_metadata_url, decode_hex, detached_signature_url,
         ensure_launcher_profiles, ensure_shared_minecraft_directory, forge_maven_version,
         load_managed_files_state, normalize_build_manifest, parse_verified_json_with_key,
-        validate_build_id, validate_build_manifest, validate_managed_path, validate_remote_catalog,
+        valid_username, validate_build_id, validate_build_manifest, validate_https_url,
+        validate_managed_path, validate_news_feed, validate_remote_catalog,
         verify_ed25519_payload, BuildCatalog, BuildEntry, BuildManifest, LauncherConfig,
+        NewsFeedDocument, NewsFeedEntry, MAX_NEWS_TITLE_CHARS,
     };
     use ed25519_dalek::{Signer, SigningKey};
     use std::fs;
@@ -2557,6 +2920,58 @@ mod tests {
         assert!(decode_hex::<32>(&"ab".repeat(32), "test key").is_ok());
         assert!(decode_hex::<32>(&"ab".repeat(31), "test key").is_err());
         assert!(decode_hex::<32>(&format!("{}zz", "ab".repeat(31)), "test key").is_err());
+    }
+
+    #[test]
+    fn news_feed_rejects_duplicates_and_oversized_fields() {
+        let ok = NewsFeedDocument {
+            schema_version: 1,
+            source: "test".to_string(),
+            items: vec![NewsFeedEntry {
+                id: "one".to_string(),
+                title: "Title".to_string(),
+                body: "Body".to_string(),
+                author: "Author".to_string(),
+                published_at: "2026-12-09T00:00:00Z".to_string(),
+                url: Some("https://discord.com/channels/1/2/3".to_string()),
+            }],
+        };
+        assert!(validate_news_feed(&ok).is_ok());
+
+        let mut duplicate = ok.clone();
+        duplicate.items.push(ok.items[0].clone());
+        assert!(validate_news_feed(&duplicate).is_err());
+
+        let oversized = NewsFeedDocument {
+            schema_version: 1,
+            source: "test".to_string(),
+            items: vec![NewsFeedEntry {
+                id: "two".to_string(),
+                title: "x".repeat(MAX_NEWS_TITLE_CHARS + 1),
+                body: "Body".to_string(),
+                author: "Author".to_string(),
+                published_at: "2026-12-09T00:00:00Z".to_string(),
+                url: None,
+            }],
+        };
+        assert!(validate_news_feed(&oversized).is_err());
+    }
+
+    #[test]
+    fn username_rules_match_minecraft_offline_constraints() {
+        assert!(valid_username("Player_01"));
+        assert!(!valid_username("ab"));
+        assert!(!valid_username("bad name"));
+        assert!(!valid_username("имя"));
+    }
+
+    #[test]
+    fn https_urls_reject_local_and_credentialed_targets() {
+        assert!(validate_https_url("https://example.com/a", "test").is_ok());
+        assert!(validate_https_url("http://example.com/a", "test").is_err());
+        assert!(validate_https_url("https://localhost/a", "test").is_err());
+        assert!(validate_https_url("https://127.0.0.1/a", "test").is_err());
+        assert!(validate_https_url("https://user:pass@example.com/a", "test").is_err());
     }
 
     #[test]

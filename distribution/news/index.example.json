@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "source": "Discord",
+  "items": [
+    {
+      "id": "welcome",
+      "title": "Добро пожаловать в A-Project",
+      "body": "Новости публикуются в Discord и синхронизируются в ленту лаунчера. Клиент скачивает только подписанный news/index.json.",
+      "author": "A-Project",
+      "published_at": "2026-12-09T12:00:00Z",
+      "url": null
+    }
+  ]
+}

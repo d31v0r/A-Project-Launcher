@@ -1,0 +1,89 @@
+A-Project — runbook администратора
+==================================
+
+Контуры ключей (не смешивать)
+----------------------------
+1) Tauri updater
+   - private: TAURI_SIGNING_PRIVATE_KEY (+ password)
+   - public:  vars.TAURI_UPDATER_PUBLIC_KEY и tauri.conf.json plugins.updater.pubkey
+2) Distribution (каталог / манифесты / новости)
+   - private: %USERPROFILE%\.aproject\distribution-ed25519.private
+   - public:  vars.APROJECT_DISTRIBUTION_PUBLIC_KEY (встраивается в EXE)
+3) Будущий Discord join-ticket — отдельная пара, см. docs/discord-auth-arclight.txt
+
+Выпуск сборки игры (Distribution)
+---------------------------------
+1. Положить файлы (mods/config/…) в Releases или HTTPS-хранилище.
+2. Посчитать SHA-256 каждого файла:
+   (Get-FileHash .\file.jar -Algorithm SHA256).Hash.ToLower()
+3. Обновить manifests/<id>.json (url + sha256), при необходимости catalog/index.json.
+4. Подписать из репозитория лаунчера:
+   .\tools\sign-distribution.ps1 -DistributionPath D:\Github\A-Project-Distribution
+5. Закоммитить JSON и соседние .sig одним коммитом. Пуш в main.
+6. В лаунчере: «Обновить сборки» → Play. При ошибке подписи — не править JSON
+   вручную после sign; переподписать.
+
+Синхронизация новостей из Discord
+---------------------------------
+Нужны: Discord Bot Token (только чтение канала), ChannelId, опционально GuildId.
+
+$env:DISCORD_BOT_TOKEN = '...'
+.\tools\sync-discord-news.ps1 `
+  -DistributionPath D:\Github\A-Project-Distribution `
+  -ChannelId <CHANNEL_ID> `
+  -GuildId <GUILD_ID> `
+  -Sign
+
+Закоммитить news/index.json + news/index.json.sig. Токен бота никогда не класть
+в лаунчер, Distribution git или чат.
+
+Первый bootstrap новостей (без Discord):
+  скопировать distribution/news/index.example.json → news/index.json,
+  поправить текст, sign-distribution.ps1, commit+push.
+
+Ротация Distribution-ключа
+--------------------------
+1. Сгенерировать новую пару: tools/new-distribution-key.ps1
+2. Обновить GitHub var APROJECT_DISTRIBUTION_PUBLIC_KEY.
+3. Переподписать ВСЕ JSON в Distribution новым private.
+4. Выпустить новый лаунчер (тег), который встраивает новый public.
+5. Пока парк на старом EXE — старый public обязан открывать старые .sig.
+   Мост: сначала релиз лаунчера с новым ключом + сразу подписанный Distribution.
+   Игроки без автообновления ставят NSIS вручную.
+
+Ротация updater-ключа
+---------------------
+Опасно: старые клиенты не примут пакеты с новой парой.
+1. Не менять pubkey без плана миграции.
+2. build.rs/CI падают при drift env ↔ tauri.conf.json — не обходить.
+3. После смены ключа: ручная установка первого NSIS с новым pubkey, дальше in-app.
+
+Signature mismatch / stale cache
+--------------------------------
+Симптом: «подпись недействительна» / sync отменён.
+- Проверить, что .sig от тех же байт JSON (не пересохраняли файл).
+- Ключ в EXE = ключ, которым подписали.
+- Ручной refresh не подставляет старый кэш каталога/новостей как успех.
+- Кэш: %LOCALAPPDATA%\A-Project Launcher\cache\ (catalog-cache, news-cache, manifests).
+  Удалять кэш только для отладки; обычно достаточно исправить remote + refresh.
+
+Релиз лаунчера (чеклист перед тегом)
+------------------------------------
+[ ] Cargo.toml version == tauri.conf.json version == CHANGELOG заголовок
+[ ] ui показывает ту же версию (fallback в app.js)
+[ ] cargo test --all-targets (локально или доверить CI)
+[ ] vars: TAURI_UPDATER_PUBLIC_KEY, APROJECT_DISTRIBUTION_PUBLIC_KEY
+[ ] secrets: TAURI_SIGNING_PRIVATE_KEY (+ password если есть)
+[ ] pubkey в tauri.conf.json совпадает с var
+[ ] Distribution: catalog + manifests + news подписаны актуальным ключом и запушены
+[ ] git tag vX.Y.Z && git push origin vX.Y.Z
+[ ] Actions: NSIS + .sig + latest.json в GitHub Release
+[ ] Smoke с установленного 0.5.1/0.5.2: Настройки → Проверить обновления → установить
+[ ] Smoke: Обновить сборки, Обновить новости, Play на main
+[ ] Smoke: ссылка «Открыть в Discord» из новости открывает браузер
+[ ] Smoke: Сервис открывается офлайн (кэш каталога)
+
+Откат
+-----
+- Плохой Distribution commit: revert JSON+.sig вместе, не порознь.
+- Плохой лаунчер: следующий patch-тег; при битом updater — ручной NSIS с Releases.

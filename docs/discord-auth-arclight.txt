@@ -1,0 +1,57 @@
+Discord-авторизация лаунчера и вход на ArcLight без пароля
+==========================================================
+
+Цель
+----
+Игрок входит в лаунчер через Discord OAuth2. Лаунчер получает краткоживущий
+серверный токен и запускает Minecraft уже с этим токеном. Обычный онлайн/офлайн
+пароль Minecraft для сервера не используется. Зайти на сервер можно только
+через актуальный лаунчер A-Project.
+
+Контур доверия
+--------------
+1. Discord Application (OAuth2): client_id в лаунчере, client_secret только на
+   backend A-Project. Redirect через локальный loopback или custom protocol.
+2. Backend A-Project: обмен code → Discord user, проверка членства в гильдии /
+   ролей, выдача signed session JWT (или opaque token) с TTL 5–15 минут.
+3. Лаунчер: хранит refresh/session локально защищённо, при «Играть» запрашивает
+   join-ticket для выбранного ника (или Discord-ника) и передаёт его клиенту.
+4. Плагин/мод на ArcLight (Forge+Bukkit): на AsyncPlayerPreLoginEvent /
+   PlayerLoginEvent проверяет join-ticket у backend (или локально по Ed25519
+   public key). Без валидного тикета — kick. Vanilla / другой лаунчер отсекаются.
+
+Что писать на ArcLight
+----------------------
+Вариант A (предпочтительный): Bukkit/Paper-плагин под ArcLight.
+- Перехват логина до входа в мир.
+- Проверка подписи ticket (issuer, discord_id, minecraft_name, exp, nonce).
+- Опционально: привязка Discord ↔ ник в своей БД.
+- Команда /link только из лаунчера не нужна, если ник выдаёт backend.
+
+Вариант B: Forge-мод + канал плагин↔мод, если нужна клиентская проверка.
+Для «только с лаунчера» достаточно серверного плагина + секретный handshake
+при запуске из лаунчера (JVM-arg / authlib-injector / custom server list entry
+с токеном в handshake — выбрать один механизм и не светить его в UI).
+
+Поток входа
+-----------
+Discord login → backend session → Play → backend mint join-ticket →
+Minecraft connect → ArcLight plugin verify → allow / deny.
+
+Ограничения безопасности
+------------------------
+- Токен Discord и client_secret никогда не попадают в клиентский EXE.
+- Join-ticket одноразовый или с очень коротким TTL и привязкой к IP/сессии.
+- Каталог сборок и новости остаются на отдельном Distribution Ed25519-контуре.
+- Offline-ник без Discord-сессии не должен получать join-ticket.
+
+Этапы внедрения
+---------------
+1. Backend OAuth + session API.
+2. Кнопка «Войти через Discord» в лаунчере вместо голого ника (ник можно
+   брать из Discord или из привязки).
+3. ArcLight-плагин verify join-ticket.
+4. Отключить offline/online password auth на сервере для внешнего входа.
+5. Тесты: чужой лаунчер, просроченный ticket, чужой ник, бан Discord-роли.
+
+Статус: план. Реализация после стабилизации новостей и релиза UI 0.5.x.
