@@ -5,7 +5,7 @@ const previewState = {
   resolution_width: 1280,
   resolution_height: 720,
   fullscreen: false,
-  launcher_version: "0.5.8",
+  launcher_version: "0.5.9",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 
@@ -89,6 +89,9 @@ const $ = (id) => {
 };
 const usernameInput = $("username");
 const buildSelect = $("build-select");
+const buildSelectValue = $("build-select-value");
+const buildSelectMenu = $("build-select-menu");
+const buildDropdown = $("build-dropdown");
 const playButton = $("play-button");
 const activityLog = $("activity-log");
 const memoryRange = $("memory-range");
@@ -101,6 +104,7 @@ let busy = false;
 let updateAvailable = false;
 let downloadedUpdateBytes = 0;
 let toastTimer;
+let buildMenuFocusIndex = -1;
 
 const MEMORY_MIN_GB = 2;
 const MEMORY_MAX_GB = 12;
@@ -123,12 +127,51 @@ function showToast(message, isError = false) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3300);
 }
 
+function syncActivityCount() {
+  const total = activityLog.children.length;
+  $("activity-count").textContent = total === 0 ? "пусто" : `${total}`;
+  $("clear-log").hidden = total === 0;
+}
+
+function setActivityOpen(open) {
+  const panel = $("activity-panel");
+  const toggle = $("activity-toggle");
+  const body = $("activity-body");
+  panel.classList.toggle("is-open", open);
+  body.hidden = !open;
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
 function addLog(message, status = "info") {
-  const row = document.createElement("div");
-  row.className = `log-entry ${status}`;
-  row.textContent = `${new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}  ${message}`;
+  const entryStatus = ["success", "error"].includes(status) ? status : "info";
+  const row = document.createElement("article");
+  row.className = `log-entry log-${entryStatus}`;
+
+  const mark = document.createElement("span");
+  mark.className = "log-mark";
+  mark.setAttribute("aria-hidden", "true");
+
+  const meta = document.createElement("div");
+  meta.className = "log-meta";
+
+  const time = document.createElement("time");
+  time.className = "log-time";
+  time.dateTime = new Date().toISOString();
+  time.textContent = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  const badge = document.createElement("span");
+  badge.className = "log-badge";
+  badge.textContent = entryStatus === "error" ? "ошибка" : entryStatus === "success" ? "готово" : "инфо";
+
+  const text = document.createElement("p");
+  text.className = "log-message";
+  text.textContent = message;
+
+  meta.append(time, badge);
+  row.append(mark, meta, text);
   activityLog.prepend(row);
   while (activityLog.children.length > 60) activityLog.lastElementChild.remove();
+  syncActivityCount();
 }
 
 function setPage(name) {
@@ -153,6 +196,7 @@ function setPage(name) {
 
   $("refresh-builds").hidden = name !== "play";
   $("topbar-context").textContent = name === "settings" ? "Настройки" : "A-Project";
+  if (name !== "play") closeBuildDropdown();
 }
 
 function setBusy(value) {
@@ -161,7 +205,7 @@ function setBusy(value) {
   playButton.classList.toggle("is-busy", value);
   document.querySelector(".app-shell")?.classList.toggle("is-launching", value);
   usernameInput.disabled = value;
-  buildSelect.disabled = value || builds.length === 0;
+  setBuildSelectDisabled(value || builds.length === 0);
   $("refresh-builds").disabled = value;
   memoryRange.disabled = value;
   memoryInput.disabled = value;
@@ -197,6 +241,65 @@ function updateMemoryRangeFill() {
   memoryRange.style.setProperty("--memory-fill", `${percent}%`);
 }
 
+function buildOptionLabel(build) {
+  return build.recommended ? `${build.name} · рекоменд.` : build.name;
+}
+
+function isBuildDropdownOpen() {
+  return buildDropdown.classList.contains("is-open");
+}
+
+function closeBuildDropdown() {
+  buildDropdown.classList.remove("is-open");
+  buildSelectMenu.hidden = true;
+  buildSelect.setAttribute("aria-expanded", "false");
+  buildMenuFocusIndex = -1;
+}
+
+function openBuildDropdown() {
+  if (buildSelect.disabled || builds.length === 0) return;
+  buildDropdown.classList.add("is-open");
+  buildSelectMenu.hidden = false;
+  buildSelect.setAttribute("aria-expanded", "true");
+  const options = [...buildSelectMenu.querySelectorAll(".dropdown-option")];
+  buildMenuFocusIndex = Math.max(0, options.findIndex((option) => option.dataset.value === selectedBuildId));
+  options[buildMenuFocusIndex]?.focus();
+}
+
+function toggleBuildDropdown() {
+  if (isBuildDropdownOpen()) closeBuildDropdown();
+  else openBuildDropdown();
+}
+
+function setBuildSelectDisabled(disabled) {
+  buildSelect.disabled = disabled;
+  if (disabled) closeBuildDropdown();
+}
+
+function syncBuildSelectValue(fallbackLabel = "Сборки недоступны") {
+  const build = builds.find((entry) => entry.id === selectedBuildId);
+  buildSelectValue.textContent = build ? buildOptionLabel(build) : fallbackLabel;
+}
+
+function renderBuildOptions() {
+  buildSelectMenu.replaceChildren();
+  for (const build of builds) {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "dropdown-option";
+    option.role = "option";
+    option.dataset.value = build.id;
+    option.id = `build-option-${build.id}`;
+    option.textContent = buildOptionLabel(build);
+    const selected = build.id === selectedBuildId;
+    option.classList.toggle("is-selected", selected);
+    option.setAttribute("aria-selected", selected ? "true" : "false");
+    option.tabIndex = -1;
+    buildSelectMenu.append(option);
+  }
+  buildSelect.setAttribute("aria-activedescendant", selectedBuildId ? `build-option-${selectedBuildId}` : "");
+}
+
 function renderBuild(animateHero = false) {
   const build = builds.find((entry) => entry.id === selectedBuildId);
   if (!build) {
@@ -204,6 +307,7 @@ function renderBuild(animateHero = false) {
     $("main-subtitle").textContent = "";
     $("build-description").textContent = "Проверь подключение и обнови список сборок.";
     playButton.disabled = true;
+    syncBuildSelectValue(builds.length === 0 ? "Сборки недоступны" : "Выбери сборку");
     return;
   }
 
@@ -216,6 +320,8 @@ function renderBuild(animateHero = false) {
   $("main-subtitle").textContent = details.join(" · ");
   $("build-description").textContent = build.description || "";
   playButton.disabled = busy || !selectedBuildId;
+  syncBuildSelectValue();
+  renderBuildOptions();
   if (animateHero) replayClass(document.querySelector(".hero-column"), "is-refreshing");
 }
 
@@ -226,6 +332,7 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
   button.classList.add("is-spinning");
   if (showMessage || builds.length === 0) {
     label.textContent = "Загрузка…";
+    buildSelectValue.textContent = "Загрузка сборок…";
   }
 
   try {
@@ -233,17 +340,8 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
     builds = response.builds || [];
     selectedBuildId = response.selected_build_id || builds[0]?.id || "";
     catalogSource = response.source || "";
-    buildSelect.replaceChildren();
-
-    for (const build of builds) {
-      const option = document.createElement("option");
-      option.value = build.id;
-      option.textContent = build.recommended ? `${build.name} · рекоменд.` : build.name;
-      buildSelect.append(option);
-    }
-
-    buildSelect.value = selectedBuildId;
-    buildSelect.disabled = busy || builds.length === 0;
+    renderBuildOptions();
+    setBuildSelectDisabled(busy || builds.length === 0);
     renderBuild(showMessage);
     addLog(`Каталог загружен (${catalogSource || "источник неизвестен"}). Сборок: ${builds.length}.`);
     if (showMessage) showToast("Список сборок обновлён");
@@ -256,7 +354,8 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
     } else {
       builds = [];
       selectedBuildId = "";
-      buildSelect.replaceChildren(new Option("Сборки недоступны", ""));
+      renderBuildOptions();
+      setBuildSelectDisabled(true);
       renderBuild();
       addLog(`Не удалось загрузить каталог. ${error}`, "error");
       if (showMessage) showToast(String(error), true);
@@ -269,9 +368,17 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
   }
 }
 
-async function chooseBuild() {
-  const nextId = buildSelect.value;
-  if (!nextId || nextId === selectedBuildId) return;
+async function chooseBuild(nextId) {
+  closeBuildDropdown();
+  if (!nextId || nextId === selectedBuildId) {
+    renderBuildOptions();
+    return;
+  }
+
+  const previousId = selectedBuildId;
+  selectedBuildId = nextId;
+  renderBuildOptions();
+  syncBuildSelectValue();
 
   try {
     const response = await invoke("select_build", { buildId: nextId });
@@ -281,9 +388,19 @@ async function chooseBuild() {
     renderBuild(true);
     addLog(`Выбрана сборка ${nextId}.`);
   } catch (error) {
-    buildSelect.value = selectedBuildId;
+    selectedBuildId = previousId;
+    renderBuildOptions();
+    syncBuildSelectValue();
     showToast(String(error), true);
   }
+}
+
+function moveBuildMenuFocus(delta) {
+  const options = [...buildSelectMenu.querySelectorAll(".dropdown-option")];
+  if (options.length === 0) return;
+  buildMenuFocusIndex = (buildMenuFocusIndex + delta + options.length) % options.length;
+  options[buildMenuFocusIndex].focus();
+  buildSelect.setAttribute("aria-activedescendant", options[buildMenuFocusIndex].id);
 }
 
 function renderResolutionState() {
@@ -292,13 +409,12 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.8"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.9"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
   $("resolution-height").value = settings.resolution_height || 720;
   $("fullscreen").checked = Boolean(settings.fullscreen);
-  if (settings.data_directory) $("settings-path").textContent = settings.data_directory;
   renderResolutionState();
 }
 
@@ -406,7 +522,7 @@ function handleProgress(payload) {
     const errorBox = $("error-box");
     errorBox.hidden = false;
     replayClass(errorBox, "is-entering");
-    $("page-play").querySelector(".activity-panel")?.setAttribute("open", "");
+    setActivityOpen(true);
     showToast("Не удалось запустить Minecraft", true);
     addLog(payload.message || "Ошибка запуска", "error");
     return;
@@ -561,7 +677,49 @@ async function init() {
   $("nav-play").addEventListener("click", () => setPage("play"));
   $("nav-settings").addEventListener("click", () => setPage("settings"));
   $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
-  buildSelect.addEventListener("change", chooseBuild);
+  buildSelect.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleBuildDropdown();
+  });
+  buildSelect.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!isBuildDropdownOpen()) openBuildDropdown();
+      else if (event.key === "ArrowDown") moveBuildMenuFocus(1);
+      else if (event.key === "Enter" || event.key === " ") {
+        const focused = buildSelectMenu.querySelectorAll(".dropdown-option")[buildMenuFocusIndex];
+        if (focused) void chooseBuild(focused.dataset.value);
+      }
+    } else if (event.key === "Escape") {
+      closeBuildDropdown();
+    }
+  });
+  buildSelectMenu.addEventListener("click", (event) => {
+    const option = event.target.closest(".dropdown-option");
+    if (!option) return;
+    event.preventDefault();
+    void chooseBuild(option.dataset.value);
+  });
+  buildSelectMenu.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveBuildMenuFocus(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveBuildMenuFocus(-1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const focused = buildSelectMenu.querySelectorAll(".dropdown-option")[buildMenuFocusIndex];
+      if (focused) void chooseBuild(focused.dataset.value);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeBuildDropdown();
+      buildSelect.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!buildDropdown.contains(event.target)) closeBuildDropdown();
+  });
   playButton.addEventListener("click", startGame);
   usernameInput.addEventListener("keydown", (event) => { if (event.key === "Enter") startGame(); });
   memoryRange.addEventListener("input", () => setMemoryGb(memoryRange.value, "range"));
@@ -574,10 +732,16 @@ async function init() {
   $("save-settings").addEventListener("click", saveSettings);
   $("check-updates").addEventListener("click", () => checkLauncherUpdate(false));
   $("install-update").addEventListener("click", installLauncherUpdate);
-  $("clear-log").addEventListener("click", () => {
+  $("activity-toggle").addEventListener("click", () => {
+    setActivityOpen(!$("activity-panel").classList.contains("is-open"));
+  });
+  $("clear-log").addEventListener("click", (event) => {
+    event.stopPropagation();
     activityLog.replaceChildren();
+    syncActivityCount();
     addLog("Журнал очищен.");
   });
+  syncActivityCount();
   document.addEventListener("keydown", (event) => {
     if (event.target.matches("input, textarea, select") || event.altKey || event.ctrlKey || event.metaKey) return;
     const pageByKey = { "1": "play", "2": "settings" };

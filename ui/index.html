@@ -41,7 +41,7 @@
         </button>
       </nav>
       <div class="sidebar-spacer"></div>
-      <span class="launcher-version" id="launcher-version">v0.5.8</span>
+      <span class="launcher-version" id="launcher-version">v0.5.9</span>
     </aside>
 
     <div class="main-shell">
@@ -65,12 +65,16 @@
               <p class="build-description" id="build-description">A-Project</p>
 
               <div class="launch-fields">
-                <label class="field field-build" for="build-select">
-                  <span>Сборка</span>
-                  <select id="build-select" disabled>
-                    <option value="">Загрузка сборок…</option>
-                  </select>
-                </label>
+                <div class="field field-build">
+                  <span id="build-select-label">Сборка</span>
+                  <div class="dropdown" id="build-dropdown">
+                    <button class="dropdown-trigger" id="build-select" type="button" disabled aria-haspopup="listbox" aria-expanded="false" aria-controls="build-select-menu" aria-labelledby="build-select-label">
+                      <span class="dropdown-value" id="build-select-value">Загрузка сборок…</span>
+                      <svg class="dropdown-chevron" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 1.8L6 6.2l4.5-4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <div class="dropdown-menu" id="build-select-menu" role="listbox" aria-labelledby="build-select-label" hidden></div>
+                  </div>
+                </div>
                 <label class="field field-username" for="username">
                   <span>Игровой ник · временно без Discord</span>
                   <input id="username" type="text" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Введите ник">
@@ -98,13 +102,23 @@
                 </details>
               </div>
 
-              <details class="activity-panel">
-                <summary>Журнал запуска</summary>
-                <div class="activity-content">
-                  <button class="text-button" id="clear-log" type="button">Очистить</button>
+              <section class="activity-panel" id="activity-panel">
+                <div class="activity-toolbar">
+                  <button class="activity-toggle" id="activity-toggle" type="button" aria-expanded="false" aria-controls="activity-body">
+                    <span class="activity-toggle-copy">
+                      <span class="activity-title">Журнал запуска</span>
+                      <span class="activity-count" id="activity-count">пусто</span>
+                    </span>
+                    <svg class="activity-chevron" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 1.8L6 6.2l4.5-4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button class="quiet-button activity-clear" id="clear-log" type="button" hidden>
+                    <span>Очистить</span>
+                  </button>
+                </div>
+                <div class="activity-body" id="activity-body" hidden>
                   <div class="activity-log" id="activity-log" aria-live="polite"></div>
                 </div>
-              </details>
+              </section>
             </section>
 
             <aside class="news-column" aria-hidden="true"></aside>
@@ -179,7 +193,6 @@
             </section>
 
             <div class="settings-footer">
-              <p id="settings-path"></p>
               <button class="play-button save-button" id="save-settings" type="button">Сохранить настройки</button>
             </div>
           </div>
