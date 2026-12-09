@@ -5,7 +5,7 @@ const previewState = {
   resolution_width: 1280,
   resolution_height: 720,
   fullscreen: false,
-  launcher_version: "0.5.7",
+  launcher_version: "0.5.8",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 
@@ -105,10 +105,19 @@ let toastTimer;
 const MEMORY_MIN_GB = 2;
 const MEMORY_MAX_GB = 12;
 
+function replayClass(node, className) {
+  if (!node) return;
+  node.classList.remove(className);
+  void node.offsetWidth;
+  node.classList.add(className);
+}
+
 function showToast(message, isError = false) {
   const toast = $("toast");
   toast.textContent = message;
   toast.classList.toggle("error", isError);
+  toast.classList.remove("show");
+  void toast.offsetWidth;
   toast.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3300);
@@ -127,11 +136,19 @@ function setPage(name) {
   if (!pages.includes(name)) return;
 
   for (const page of pages) {
-    $(`page-${page}`).hidden = page !== name;
+    const panel = $(`page-${page}`);
+    const visible = page === name;
+    panel.hidden = !visible;
+    panel.classList.remove("is-entering");
     const nav = $(`nav-${page}`);
-    nav.classList.toggle("active", page === name);
-    if (page === name) nav.setAttribute("aria-current", "page");
-    else nav.removeAttribute("aria-current");
+    nav.classList.toggle("active", visible);
+    if (visible) {
+      nav.setAttribute("aria-current", "page");
+      replayClass(panel, "is-entering");
+      replayClass(nav, "active");
+    } else {
+      nav.removeAttribute("aria-current");
+    }
   }
 
   $("refresh-builds").hidden = name !== "play";
@@ -141,6 +158,8 @@ function setPage(name) {
 function setBusy(value) {
   busy = value;
   playButton.disabled = value || !selectedBuildId;
+  playButton.classList.toggle("is-busy", value);
+  document.querySelector(".app-shell")?.classList.toggle("is-launching", value);
   usernameInput.disabled = value;
   buildSelect.disabled = value || builds.length === 0;
   $("refresh-builds").disabled = value;
@@ -178,7 +197,7 @@ function updateMemoryRangeFill() {
   memoryRange.style.setProperty("--memory-fill", `${percent}%`);
 }
 
-function renderBuild() {
+function renderBuild(animateHero = false) {
   const build = builds.find((entry) => entry.id === selectedBuildId);
   if (!build) {
     $("main-title").textContent = "Сборки недоступны";
@@ -197,12 +216,14 @@ function renderBuild() {
   $("main-subtitle").textContent = details.join(" · ");
   $("build-description").textContent = build.description || "";
   playButton.disabled = busy || !selectedBuildId;
+  if (animateHero) replayClass(document.querySelector(".hero-column"), "is-refreshing");
 }
 
 async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) {
   const button = $("refresh-builds");
   const label = button.querySelector("span");
   button.disabled = true;
+  button.classList.add("is-spinning");
   if (showMessage || builds.length === 0) {
     label.textContent = "Загрузка…";
   }
@@ -223,7 +244,7 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
 
     buildSelect.value = selectedBuildId;
     buildSelect.disabled = busy || builds.length === 0;
-    renderBuild();
+    renderBuild(showMessage);
     addLog(`Каталог загружен (${catalogSource || "источник неизвестен"}). Сборок: ${builds.length}.`);
     if (showMessage) showToast("Список сборок обновлён");
     return true;
@@ -243,6 +264,7 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
     return false;
   } finally {
     button.disabled = busy;
+    button.classList.remove("is-spinning");
     label.textContent = "Обновить сборки";
   }
 }
@@ -256,7 +278,7 @@ async function chooseBuild() {
     selectedBuildId = response.selected_build_id;
     builds = response.builds || builds;
     if (response.source) catalogSource = response.source;
-    renderBuild();
+    renderBuild(true);
     addLog(`Выбрана сборка ${nextId}.`);
   } catch (error) {
     buildSelect.value = selectedBuildId;
@@ -270,7 +292,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.7"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.8"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -307,9 +329,13 @@ async function saveSettings() {
     });
     setMemoryGb(Math.round((settings.memory_mb || memoryMb) / 1024), "both");
     button.textContent = "Сохранено";
+    replayClass(button, "is-saved");
     showToast("Настройки Minecraft сохранены");
     addLog("Настройки Minecraft сохранены.", "success");
-    setTimeout(() => { button.textContent = "Сохранить настройки"; }, 1400);
+    setTimeout(() => {
+      button.textContent = "Сохранить настройки";
+      button.classList.remove("is-saved");
+    }, 1400);
   } catch (error) {
     button.textContent = "Сохранить настройки";
     showToast(String(error), true);
@@ -345,7 +371,9 @@ async function startGame() {
   } catch (error) {
     setBusy(false);
     $("error-message").textContent = String(error);
-    $("error-box").hidden = false;
+    const errorBox = $("error-box");
+    errorBox.hidden = false;
+    replayClass(errorBox, "is-entering");
     showToast(String(error), true);
     addLog(`Не удалось начать запуск. ${error}`, "error");
   }
@@ -375,7 +403,9 @@ function handleProgress(payload) {
   if (payload.status === "error") {
     setBusy(false);
     $("error-message").textContent = payload.message || "Не удалось запустить Minecraft.";
-    $("error-box").hidden = false;
+    const errorBox = $("error-box");
+    errorBox.hidden = false;
+    replayClass(errorBox, "is-entering");
     $("page-play").querySelector(".activity-panel")?.setAttribute("open", "");
     showToast("Не удалось запустить Minecraft", true);
     addLog(payload.message || "Ошибка запуска", "error");
@@ -385,6 +415,7 @@ function handleProgress(payload) {
   if (payload.status === "success") {
     $("play-button-label").textContent = "Minecraft запущен";
     $("progress-fill").style.width = "100%";
+    playButton.classList.remove("is-busy");
     addLog(payload.message || "Minecraft запущен.", "success");
   } else if (payload.status === "running") {
     $("error-box").hidden = true;
@@ -450,8 +481,46 @@ async function installLauncherUpdate() {
   }
 }
 
+function getAppWindow() {
+  return window.__TAURI__?.window?.getCurrentWindow?.() || null;
+}
+
+async function syncMaximizedState(appWindow) {
+  if (!appWindow) return;
+  try {
+    const maximized = await appWindow.isMaximized();
+    document.querySelector(".app-shell")?.classList.toggle("is-maximized", maximized);
+    const maximizeButton = $("win-maximize");
+    maximizeButton.title = maximized ? "Свернуть в окно" : "Развернуть";
+    maximizeButton.setAttribute("aria-label", maximizeButton.title);
+  } catch (_) {
+    /* ignore preview / permission gaps */
+  }
+}
+
+function bindWindowControls() {
+  const appWindow = getAppWindow();
+  $("win-minimize").addEventListener("click", () => appWindow?.minimize());
+  $("win-maximize").addEventListener("click", async () => {
+    await appWindow?.toggleMaximize();
+    await syncMaximizedState(appWindow);
+  });
+  $("win-close").addEventListener("click", () => appWindow?.close());
+
+  const titlebar = document.querySelector(".titlebar-drag");
+  titlebar?.addEventListener("dblclick", async () => {
+    await appWindow?.toggleMaximize();
+    await syncMaximizedState(appWindow);
+  });
+
+  if (!appWindow) return;
+  void syncMaximizedState(appWindow);
+  void appWindow.onResized?.(() => { void syncMaximizedState(appWindow); });
+}
+
 async function init() {
   if (!hasTauri) $("preview-indicator").hidden = false;
+  bindWindowControls();
 
   const savedUsername = localStorage.getItem("a-project-username") || "";
   if (/^[A-Za-z0-9_]{3,16}$/.test(savedUsername)) {

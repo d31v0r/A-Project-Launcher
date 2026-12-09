@@ -10,6 +10,26 @@
 </head>
 <body>
   <div class="app-shell">
+    <header class="titlebar">
+      <div class="titlebar-drag" data-tauri-drag-region>
+        <img class="titlebar-icon" src="project-icon.png" alt="" draggable="false">
+        <span class="titlebar-title" data-tauri-drag-region>A-Project Launcher</span>
+      </div>
+      <div class="titlebar-controls">
+        <button class="window-button" id="win-minimize" type="button" aria-label="Свернуть" title="Свернуть">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.25h8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+        <button class="window-button" id="win-maximize" type="button" aria-label="Развернуть" title="Развернуть">
+          <svg class="icon-maximize" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx=".6" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>
+          <svg class="icon-restore" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.6 4.2h4.2v4.2H3.6z" fill="none" stroke="currentColor" stroke-width="1.15"/><path d="M4.7 4.2V3.2h4.1v4.1H7.8" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>
+        </button>
+        <button class="window-button window-button-close" id="win-close" type="button" aria-label="Закрыть" title="Закрыть">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2L3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="app-body">
     <aside class="sidebar">
       <img class="brand-mark" id="brand-image" src="project-icon.png" alt="A-Project">
       <nav class="navigation" aria-label="Разделы">
@@ -21,12 +41,12 @@
         </button>
       </nav>
       <div class="sidebar-spacer"></div>
-      <span class="launcher-version" id="launcher-version">v0.5.7</span>
+      <span class="launcher-version" id="launcher-version">v0.5.8</span>
     </aside>
 
     <div class="main-shell">
-      <header class="topbar">
-        <div class="topbar-context" id="topbar-context">A-Project</div>
+      <header class="topbar" data-tauri-drag-region>
+        <div class="topbar-context" id="topbar-context" data-tauri-drag-region>A-Project</div>
         <div class="topbar-actions">
           <span class="preview-indicator" id="preview-indicator" hidden>Предпросмотр</span>
           <button class="quiet-button" id="refresh-builds" type="button">
@@ -166,6 +186,7 @@
         </section>
       </main>
 
+    </div>
     </div>
   </div>
 
