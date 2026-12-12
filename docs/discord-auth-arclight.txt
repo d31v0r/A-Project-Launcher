@@ -1,5 +1,11 @@
-Discord-вход лаунчера + доверие на ArcLight (DiscordSRV)
+Discord-вход лаунчера + доверие на ArcLight (Discord2FA)
 =======================================================
+
+Прод Discord
+------------
+Invite:  https://discord.gg/89zsuepPN
+Guild:   830123108127997962
+Channel для кнопки Link Discord2FA — задаётся в config.yml плагина на игровом сервере.
 
 Контур
 ------
@@ -12,8 +18,8 @@ Scope: identify
 После Authorize браузер предлагает открыть A-Project Launcher (custom protocol).
 Лаунчер принимает deep link, обменивает code на token и открывает основной UI.
 
-Сервер: доверие НЕ в EXE. На ArcLight ставится DiscordSRV (или аналог)
-с Link-to-Join / обязательной привязкой Discord ↔ Minecraft-аккаунт.
+Сервер: доверие НЕ в EXE. На ArcLight ставится Discord2FA
+с обязательной привязкой Discord ↔ Minecraft (forceLink).
 
 Сборка лаунчера
 ---------------
@@ -26,11 +32,21 @@ Scope: identify
    APROJECT_DISCORD_CLIENT_ID=<client_id>
 5. Без переменной Discord-gate скрыт, остаётся ручной ник.
 
-ArcLight + DiscordSRV
+ArcLight + Discord2FA
 ---------------------
-1. Поставь DiscordSRV на сервер (Bukkit-слой ArcLight).
-2. Привяжи бота к гильдии A-Project.
-3. Включи обязательную привязку перед входом (Link-to-Join).
-4. Kick незалинкованных — anti-spoof слой.
+1. Поставь Discord2FA (Paper/Spigot JAR под платформу) на Bukkit-слой ArcLight.
+2. Создай бота в Developer Portal, пригласи в гильдию 830123108127997962.
+3. В plugins/Discord2FA/config.yml:
+   discord.token   = bot token
+   discord.guild   = 830123108127997962
+   discord.channel = <ID канала с кнопкой Link>
+   forceLink       = true
+4. Игрок: кнопка Link в Discord → код в ЛС → /link <code> в игре.
+5. Непривязанные / неверифицированные ограничиваются allowedCommands/allowedActions.
 
-Статус: лаунчерная часть с deep link и auth-gate; DiscordSRV на ArcLight отдельно.
+Не смешивать
+------------
+Лаунчерный OAuth Application ≠ бот Discord2FA (разные токены/роли).
+Distribution Ed25519 ≠ Discord OAuth ≠ Discord2FA bot.
+
+Статус: лаунчерная часть с deep link и auth-gate; Discord2FA на ArcLight отдельно.

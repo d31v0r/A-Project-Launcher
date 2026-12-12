@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.20",
+  launcher_version: "0.5.21",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
 };
 let previewDiscord = {
@@ -172,6 +172,28 @@ async function previewInvoke(command, args = {}) {
     case "handle_window_close":
       previewState.close_to_tray = Boolean(args.closeToTray);
       return { action: args.closeToTray ? "hide-to-tray" : "quit-app" };
+    case "get_news_feed":
+      return {
+        source: "Предпросмотр",
+        items: [
+          {
+            id: "preview-1",
+            title: "Открытие сезона",
+            body: "Сервер A-Project снова онлайн. Заходите через лаунчер и следите за обновлениями в Discord.",
+            author: "A-Project",
+            published_at: "2026-03-09T12:00:00Z",
+            url: "https://discord.gg/89zsuepPN"
+          },
+          {
+            id: "preview-2",
+            title: "Сборка обновлена",
+            body: "Основная сборка получила новые моды и фиксы.",
+            author: "Админ",
+            published_at: "2026-03-08T18:30:00Z",
+            url: null
+          }
+        ]
+      };
     case "open_https_url":
       return null;
     default:
@@ -228,6 +250,8 @@ const memoryInput = $("memory-input");
 let builds = [];
 let selectedBuildId = "";
 let catalogSource = "";
+let newsItems = [];
+let newsSource = "";
 let busy = false;
 let updateAvailable = false;
 let downloadedUpdateBytes = 0;
@@ -292,6 +316,7 @@ function setBusy(value) {
   discordLogoutButton.disabled = value;
   setBuildSelectDisabled(value || builds.length === 0);
   $("refresh-builds").disabled = value;
+  $("refresh-news").disabled = value;
   memoryRange.disabled = value;
   memoryInput.disabled = value;
   $("custom-resolution").disabled = value;
@@ -415,6 +440,131 @@ function renderBuild(animateHero = false) {
   if (animateHero) replayClass(document.querySelector(".hero-column"), "is-refreshing");
 }
 
+function formatNewsDate(value) {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return value || "";
+  return new Date(parsed).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function friendlyNewsError(error) {
+  const text = String(error || "");
+  if (/подпись|signature|недействительн/i.test(text)) {
+    return "Лента новостей повреждена или подписана другим ключом. Попробуй позже.";
+  }
+  if (/публичн(ый|ого) ключ|APROJECT_DISTRIBUTION/i.test(text)) {
+    return "В этой сборке лаунчера не настроен ключ Distribution. Нужен подписанный релиз.";
+  }
+  if (/404|Not Found|нет такого|локального кэша нет/i.test(text)) {
+    return "Лента новостей ещё не опубликована. Обнови позже.";
+  }
+  if (/timed out|timeout|connection|сети|resolve|DNS|подключен/i.test(text)) {
+    return "Нет связи с сервером новостей. Попробуй позже.";
+  }
+  return "Не удалось загрузить новости. Попробуй обновить ленту.";
+}
+
+function httpsNewsUrl(url) {
+  const value = String(url || "").trim();
+  return value.startsWith("https://") ? value : "";
+}
+
+function renderNews() {
+  const list = $("news-list");
+  const state = $("news-state");
+  list.replaceChildren();
+  state.classList.remove("is-error");
+
+  if (newsItems.length === 0) {
+    state.textContent = newsSource
+      ? `Пока нет новостей · ${newsSource}`
+      : "Пока нет опубликованных новостей";
+    return;
+  }
+
+  state.textContent = newsSource || "Discord";
+  const fragment = document.createDocumentFragment();
+  for (const entry of newsItems) {
+    const row = document.createElement("li");
+    row.className = "news-item";
+
+    const meta = document.createElement("div");
+    meta.className = "news-meta";
+    const author = document.createElement("span");
+    author.className = "news-author";
+    author.textContent = String(entry.author || "").trim() || "A-Project";
+    const published = document.createElement("time");
+    published.dateTime = entry.published_at || "";
+    published.textContent = formatNewsDate(entry.published_at);
+    meta.append(author, published);
+
+    const title = document.createElement("h3");
+    title.className = "news-title";
+    title.textContent = entry.title || "";
+
+    const body = document.createElement("p");
+    body.className = "news-body";
+    body.textContent = entry.body || "";
+
+    row.append(meta, title, body);
+    const url = httpsNewsUrl(entry.url);
+    if (url) {
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "news-link";
+      link.textContent = "Открыть в Discord";
+      link.addEventListener("click", () => {
+        void invoke("open_https_url", { url }).catch((error) => {
+          showToast(friendlyNewsError(error), true);
+          addLog(`Не удалось открыть ссылку. ${error}`, "error");
+        });
+      });
+      row.append(link);
+    }
+    fragment.append(row);
+  }
+  list.append(fragment);
+}
+
+function showNewsError(message) {
+  const state = $("news-state");
+  $("news-list").replaceChildren();
+  state.textContent = message;
+  state.classList.add("is-error");
+}
+
+async function loadNews(forceRefresh = false, announce = forceRefresh) {
+  const button = $("refresh-news");
+  button.disabled = true;
+  if (newsItems.length === 0) {
+    $("news-state").classList.remove("is-error");
+    $("news-state").textContent = "Загружаем новости…";
+  }
+
+  try {
+    const response = await invoke("get_news_feed", { forceRefresh });
+    newsItems = Array.isArray(response?.items) ? response.items : [];
+    newsSource = response?.source || "";
+    renderNews();
+    if (announce) showToast("Новости обновлены");
+  } catch (error) {
+    const message = friendlyNewsError(error);
+    if (newsItems.length === 0) {
+      showNewsError(message);
+    } else {
+      renderNews();
+      showToast(message, true);
+    }
+    addLog(`Новости: ${String(error)}`, "error");
+  } finally {
+    button.disabled = busy;
+  }
+}
+
 async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) {
   const button = $("refresh-builds");
   const label = button.querySelector("span");
@@ -502,7 +652,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.20"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.21"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -979,6 +1129,7 @@ async function init() {
     loadCatalog: async () => {
       try {
         await loadBuildCatalog(false);
+        void loadNews(false);
         void loadBuildCatalog(false, true).catch((error) => {
           addLog(`Фоновое обновление каталога не удалось. ${error}`, "error");
         });
@@ -1019,7 +1170,13 @@ async function init() {
       showToast(String(error), true);
     });
   });
-  $("refresh-builds").addEventListener("click", () => loadBuildCatalog(true));
+  $("refresh-builds").addEventListener("click", () => {
+    void loadBuildCatalog(true);
+    void loadNews(true, false);
+  });
+  $("refresh-news").addEventListener("click", () => {
+    void loadNews(true, true);
+  });
   buildSelect.addEventListener("click", (event) => {
     event.stopPropagation();
     toggleBuildDropdown();

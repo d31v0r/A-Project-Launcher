@@ -1,6 +1,6 @@
 export const DISCORD_LOGIN_BUTTON_LABEL = "Войти";
 export const DISCORD_LOGIN_PENDING_LABEL = "Ожидание браузера…";
-export const DISCORD_INVITE_URL = "https://discord.gg/ks2D7j7295";
+export const DISCORD_INVITE_URL = "https://discord.gg/89zsuepPN";
 export const DEVELOPER_URL = "https://codexdev.ru";
 export const PRESENCE_JOIN_BUTTON_LABEL = "Присоединиться";
 export const PRESENCE_DEVELOPER_BUTTON_LABEL = "Разработчик";
@@ -53,10 +53,15 @@ export const PLAY_CONTROL_IDS = [
   "play-button",
   "build-select",
   "refresh-builds",
+  "refresh-news",
   "username",
   "discord-login",
   "discord-logout"
 ];
+export const NEWS_EMPTY_TEXT = "Пока нет опубликованных новостей";
+export const NEWS_LOADING_TEXT = "Загружаем новости…";
+export const NEWS_LINK_LABEL = "Открыть в Discord";
+export const NEWS_UPDATED_TOAST = "Новости обновлены";
 
 export function isAuthGateLocked(discordStatus) {
   return Boolean(discordStatus?.configured && !discordStatus?.logged_in);
@@ -246,6 +251,112 @@ export function loadCatalogInvoke(forceRemote) {
   };
 }
 
+export function loadNewsInvoke(forceRefresh) {
+  return {
+    command: "get_news_feed",
+    args: { forceRefresh: Boolean(forceRefresh) }
+  };
+}
+
+export function friendlyNewsError(error) {
+  const text = String(error || "");
+  if (/подпись|signature|недействительн/i.test(text)) {
+    return "Лента новостей повреждена или подписана другим ключом. Попробуй позже.";
+  }
+  if (/публичн(ый|ого) ключ|APROJECT_DISTRIBUTION/i.test(text)) {
+    return "В этой сборке лаунчера не настроен ключ Distribution. Нужен подписанный релиз.";
+  }
+  if (/404|Not Found|нет такого|локального кэша нет/i.test(text)) {
+    return "Лента новостей ещё не опубликована. Обнови позже.";
+  }
+  if (/timed out|timeout|connection|сети|resolve|DNS|подключен/i.test(text)) {
+    return "Нет связи с сервером новостей. Попробуй позже.";
+  }
+  return "Не удалось загрузить новости. Попробуй обновить ленту.";
+}
+
+export function httpsNewsUrl(url) {
+  const value = String(url || "").trim();
+  return value.startsWith("https://") ? value : null;
+}
+
+export function formatNewsDate(value) {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return value || "";
+  return new Date(parsed).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+export function newsEmptyMessage(source) {
+  const label = String(source || "").trim();
+  return label ? `Пока нет новостей · ${label}` : NEWS_EMPTY_TEXT;
+}
+
+export function newsFeedView({ items, source, error }) {
+  const list = Array.isArray(items) ? items : [];
+  if (error) {
+    const message = friendlyNewsError(error);
+    if (list.length === 0) {
+      return { kind: "error", message, items: [], toast: null };
+    }
+    return {
+      kind: "stale",
+      message: String(source || "").trim() || "Discord",
+      items: list,
+      toast: message
+    };
+  }
+  if (list.length === 0) {
+    return { kind: "empty", message: newsEmptyMessage(source), items: [], toast: null };
+  }
+  return {
+    kind: "ready",
+    message: String(source || "").trim() || "Discord",
+    items: list,
+    toast: null
+  };
+}
+
+export function renderNewsItems(document, list, items) {
+  list.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const entry of items) {
+    const row = document.createElement("li");
+    row.className = "news-item";
+    const meta = document.createElement("div");
+    meta.className = "news-meta";
+    const author = document.createElement("span");
+    author.className = "news-author";
+    author.textContent = String(entry?.author || "").trim() || "A-Project";
+    const published = document.createElement("time");
+    published.dateTime = entry?.published_at || "";
+    published.textContent = formatNewsDate(entry?.published_at);
+    meta.append(author, published);
+    const title = document.createElement("h3");
+    title.className = "news-title";
+    title.textContent = entry?.title || "";
+    const body = document.createElement("p");
+    body.className = "news-body";
+    body.textContent = entry?.body || "";
+    row.append(meta, title, body);
+    const url = httpsNewsUrl(entry?.url);
+    if (url) {
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "news-link";
+      link.dataset.url = url;
+      link.textContent = NEWS_LINK_LABEL;
+      row.append(link);
+    }
+    fragment.append(row);
+  }
+  list.append(fragment);
+}
+
 export function discordStatusInvoke(command) {
   return { command, args: {} };
 }
@@ -377,7 +488,8 @@ export const REQUIRED_INVOKE_COMMANDS = [
   "install_launcher_update",
   "quit_launcher",
   "handle_window_close",
-  "open_https_url"
+  "open_https_url",
+  "get_news_feed"
 ];
 
 export const REQUIRED_EVENT_BINDINGS = [
@@ -396,7 +508,11 @@ export const REQUIRED_EVENT_BINDINGS = [
   { needle: '$("nav-settings").addEventListener("click"', mustContain: 'setPage("settings")' },
   {
     needle: '$("refresh-builds").addEventListener("click"',
-    mustContain: "loadBuildCatalog(true)"
+    mustContain: "loadNews(true, false)"
+  },
+  {
+    needle: '$("refresh-news").addEventListener("click"',
+    mustContain: "loadNews(true, true)"
   },
   { needle: "playButton.addEventListener(\"click\", startGame)", mustContain: "startGame" },
   { needle: '$("save-settings").addEventListener("click"', mustContain: "saveSettings" },

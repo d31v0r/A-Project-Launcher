@@ -28,7 +28,15 @@ import {
   discordStatusInvoke,
   isAuthGateLocked,
   isValidMinecraftNick,
+  NEWS_EMPTY_TEXT,
+  NEWS_LINK_LABEL,
+  formatNewsDate,
+  friendlyNewsError,
+  httpsNewsUrl,
   loadCatalogInvoke,
+  loadNewsInvoke,
+  newsEmptyMessage,
+  newsFeedView,
   maximizeButtonTitle,
   memoryGbToMb,
   memoryMbToGb,
@@ -282,7 +290,7 @@ describe("discord helpers", () => {
   it("exposes presence buttons, icon key and developer link", () => {
     expect(presenceContract()).toEqual({
       buttons: [
-        { label: "Присоединиться", url: "https://discord.gg/ks2D7j7295" },
+        { label: "Присоединиться", url: "https://discord.gg/89zsuepPN" },
         { label: "Разработчик", url: "https://codexdev.ru" }
       ],
       developerUrl: DEVELOPER_URL,
@@ -342,5 +350,80 @@ describe("boot sequence", () => {
 
   it("fails when a boot step is missing", async () => {
     await expect(runUiBootSequence({})).rejects.toThrow(/Missing boot step/);
+  });
+});
+
+describe("news feed", () => {
+  const sample = {
+    id: "1",
+    title: "Патч",
+    body: "Текст",
+    author: "Админ",
+    published_at: "2026-03-09T12:00:00Z",
+    url: "https://discord.com/channels/1/2/3"
+  };
+
+  it("forces refresh only for a manual reload", () => {
+    expect(loadNewsInvoke(true)).toEqual({
+      command: "get_news_feed",
+      args: { forceRefresh: true }
+    });
+    expect(loadNewsInvoke(false).args.forceRefresh).toBe(false);
+  });
+
+  it("renders empty, error and stale states", () => {
+    expect(newsFeedView({ items: [], source: "", error: null })).toEqual({
+      kind: "empty",
+      message: NEWS_EMPTY_TEXT,
+      items: [],
+      toast: null
+    });
+    expect(newsEmptyMessage("Discord · Distribution")).toBe(
+      "Пока нет новостей · Discord · Distribution"
+    );
+    const broken = newsFeedView({ items: [], source: "", error: "signature mismatch" });
+    expect(broken.kind).toBe("error");
+    expect(broken.message).toContain("подписана другим ключом");
+    const stale = newsFeedView({ items: [sample], source: "кэш", error: "timed out" });
+    expect(stale.kind).toBe("stale");
+    expect(stale.items).toHaveLength(1);
+    expect(stale.toast).toContain("Нет связи");
+    expect(newsFeedView({ items: [sample], source: "", error: null }).message).toBe("Discord");
+  });
+
+  it("exposes empty, error and ready views", () => {
+    expect(newsFeedView({ items: [], source: "Discord", error: null })).toEqual({
+      kind: "empty",
+      message: "Пока нет новостей · Discord",
+      items: [],
+      toast: null
+    });
+    expect(newsFeedView({ items: [], source: "", error: "404 Not Found" })).toEqual({
+      kind: "error",
+      message: "Лента новостей ещё не опубликована. Обнови позже.",
+      items: [],
+      toast: null
+    });
+    expect(newsFeedView({ items: [sample], source: "Локальный кэш", error: null })).toEqual({
+      kind: "ready",
+      message: "Локальный кэш",
+      items: [sample],
+      toast: null
+    });
+  });
+
+  it("maps feed failures and accepts only https links", () => {
+    expect(friendlyNewsError("404 Not Found")).toContain("не опубликована");
+    expect(friendlyNewsError("APROJECT_DISTRIBUTION_PUBLIC_KEY")).toContain("Distribution");
+    expect(friendlyNewsError("что-то ещё")).toContain("обновить ленту");
+    expect(httpsNewsUrl(" https://discord.com/channels/1 ")).toBe(
+      "https://discord.com/channels/1"
+    );
+    expect(httpsNewsUrl("http://discord.com/channels/1")).toBeNull();
+    expect(httpsNewsUrl("")).toBeNull();
+    expect(formatNewsDate("")).toBe("");
+    expect(formatNewsDate("не дата")).toBe("не дата");
+    expect(formatNewsDate(sample.published_at)).not.toBe(sample.published_at);
+    expect(NEWS_LINK_LABEL).toBe("Открыть в Discord");
   });
 });

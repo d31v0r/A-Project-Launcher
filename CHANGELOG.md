@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.5.21
+
+- UI: снова лента новостей на экране «Игра» (`get_news_feed`, кнопка «Обновить»).
+- Discord: прод-invite `https://discord.gg/89zsuepPN`; док серверного gate — Discord2FA (не DiscordSRV).
+- Release CI: пустой `APROJECT_DISCORD_CLIENT_ID` валит теговый релиз.
+- Документы: runbook / roadmap под 0.5.21.
+
 ## 0.5.20
 
 - Updater: CI переписывает `latest.json` на публичные `github.com/.../releases/download/...` URL (фикс 403 от api.github.com).

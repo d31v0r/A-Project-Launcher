@@ -2,7 +2,7 @@
 
 Windows x64 Minecraft launcher for the A-Project network. Built with **Rust** and **Tauri 2**. UI stays minimal on purpose.
 
-**Current version:** `0.5.20`  
+**Current version:** `0.5.21`  
 **License:** [MIT](LICENSE)  
 **Homepage:** [codexdev.ru](https://codexdev.ru)  
 **Related repos:** [A-Project-Distribution](https://github.com/d31v0r/A-Project-Distribution) · [A-Project-Admin](https://github.com/d31v0r/A-Project-Admin)
@@ -30,7 +30,7 @@ Trust model:
 1. **Launcher updates** are verified with the Tauri updater public key (`TAURI_UPDATER_PUBLIC_KEY`).
 2. **Game metadata** (catalog / manifests / news) is verified with a separate Ed25519 public key (`APROJECT_DISTRIBUTION_PUBLIC_KEY`).
 3. **Mod/config blobs** are downloaded over HTTPS and checked against SHA-256 in the signed manifest.
-4. **Server access** for subscribers is enforced by DiscordSRV (or equivalent) on the game server — not by the EXE alone.
+4. **Server access** for subscribers is enforced by **Discord2FA** on the game server — not by the EXE alone.
 
 ## Features in detail
 
@@ -55,7 +55,7 @@ When Discord is configured at compile time:
 - Logout revokes the token where possible and clears the local session.
 - Without Discord configuration the launcher can still run in a developer-oriented username mode (not for production gatekeeping).
 
-Operational notes for DiscordSRV / role checks live in `docs/discord-auth-arclight.txt`.
+Operational notes for Discord2FA live in `docs/discord-auth-arclight.txt`.
 
 ### Safe file sync
 
@@ -63,10 +63,9 @@ Operational notes for DiscordSRV / role checks live in `docs/discord-auth-arclig
 - If a managed file was edited locally and must be replaced, a copy is saved under the build’s `backups/` folder.
 - Catalog / manifest / news responses are cached for temporary outages. Manual refresh bypasses stale-cache fallback and surfaces remote errors.
 
-### Service / diagnostics
+### Diagnostics
 
-- Local install status, open data/logs folders.
-- PowerShell helper: `diagnostics/verify-install.ps1`.
+- Install checks: `diagnostics/verify-install.ps1`.
 - Admin runbook: `docs/admin-runbook.txt`.
 
 ## Requirements (local build)
@@ -220,7 +219,7 @@ Repository **variables**:
 |---|---|
 | `TAURI_UPDATER_PUBLIC_KEY` | Embedded updater pubkey |
 | `APROJECT_DISTRIBUTION_PUBLIC_KEY` | Embedded Distribution Ed25519 pubkey |
-| `APROJECT_DISCORD_CLIENT_ID` | Discord OAuth2 Public Client ID (optional) |
+| `APROJECT_DISCORD_CLIENT_ID` | Discord OAuth2 Public Client ID. Required on tag releases; PR builds still pass if it is empty. |
 
 Repository **secrets**:
 
@@ -233,7 +232,7 @@ Release checklist:
 
 1. Bump the same SemVer in `Cargo.toml` and `tauri.conf.json`.
 2. Update `CHANGELOG.md`.
-3. Commit, push, tag (`v0.5.20`), push the tag.
+3. Commit, push, tag (`v0.5.21`), push the tag.
 4. Confirm the Release has NSIS + `.sig` + `latest.json`.
 5. In an already-signed install: **Settings → Check for updates**.
 
@@ -247,7 +246,7 @@ First-time installs that predate the updater key cannot auto-update; install tha
 - Catalog, manifests, and news must be public HTTPS; no private-repo token flow in the client.
 - HTTPS→HTTP redirects are rejected.
 - Replacing either signing key pair without a migration plan bricks existing clients for that trust domain.
-- Server-side Discord role / link-to-join is required for a real subscriber gate; the launcher alone is not enough.
+- Server-side Discord2FA (`forceLink`) is required for a real subscriber gate; the launcher alone is not enough.
 
 ## Diagnostics
 

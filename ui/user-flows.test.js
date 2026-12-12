@@ -7,6 +7,7 @@ import {
   DEVELOPER_URL,
   DISCORD_INVITE_URL,
   DISCORD_LOGIN_BUTTON_LABEL,
+  DISCORD_LOGIN_PENDING_LABEL,
   FORBIDDEN_UNDEFINED_CALLS,
   NAV_BUTTON_IDS,
   openExternalLinkInvoke,
@@ -29,7 +30,15 @@ import {
   discordLoginButtonLabel,
   formatBuildSubtitle,
   isAuthGateLocked,
+  NEWS_EMPTY_TEXT,
+  NEWS_LINK_LABEL,
+  NEWS_LOADING_TEXT,
+  NEWS_UPDATED_TOAST,
+  httpsNewsUrl,
   loadCatalogInvoke,
+  loadNewsInvoke,
+  newsFeedView,
+  renderNewsItems,
   progressShowsErrorPanel,
   resolvePlayUsername,
   selectBuildInvoke,
@@ -60,6 +69,22 @@ describe("static UI contracts", () => {
     expect(indexHtml).not.toContain("Войти через Discord");
     expect(discordLoginButtonLabel(false)).toBe("Войти");
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
+  });
+
+  it("shows version 0.5.21 in the shell and app fallbacks", () => {
+    const document = new JSDOM(indexHtml).window.document;
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.21");
+    expect(appJsSource).toContain('launcher_version: "0.5.21"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.21"');
+  });
+
+  it("keeps Discord login labels in the running script", () => {
+    expect(appJsSource).toContain(
+      `return pending ? "${DISCORD_LOGIN_PENDING_LABEL}" : "${DISCORD_LOGIN_BUTTON_LABEL}"`
+    );
+    expect(appJsSource).toContain(
+      "discordLoginLabel.textContent = discordLoginButtonLabel(discordLoginPending)"
+    );
   });
 
   it("loads app.js as classic script, not ES module", () => {
@@ -420,10 +445,146 @@ describe("rich presence and public links", () => {
     expect(indexHtml).not.toContain("discord-community-link");
   });
 
+  it("matches presence invite 89zsuepPN to the Rust constant", () => {
+    const presenceRs = readFileSync(join(rootDir, "src", "discord_presence.rs"), "utf8");
+    expect(DISCORD_INVITE_URL).toBe("https://discord.gg/89zsuepPN");
+    expect(presenceRs).toContain(
+      `pub const DISCORD_INVITE_URL: &str = "${DISCORD_INVITE_URL}";`
+    );
+    expect(appJsSource).toContain(`"${DISCORD_INVITE_URL}"`);
+  });
+
   it("opens developer site through open_https_url", async () => {
     const invoke = vi.fn(async () => null);
     const request = openExternalLinkInvoke(DEVELOPER_URL);
     await invoke(request.command, request.args);
     expect(invoke).toHaveBeenCalledWith("open_https_url", { url: "https://codexdev.ru" });
+  });
+});
+
+describe("news column", () => {
+  const sample = {
+    id: "post-1",
+    title: "Открытие сезона",
+    body: "Сервер снова онлайн.",
+    author: "",
+    published_at: "2026-03-09T12:00:00Z",
+    url: "https://discord.com/channels/1/2/3"
+  };
+
+  it("keeps an accessible news column in the play layout", () => {
+    const document = new JSDOM(indexHtml).window.document;
+    const column = document.querySelector(".news-column");
+    expect(column.getAttribute("aria-hidden")).toBeNull();
+    expect(column.getAttribute("aria-label")).toBe("Новости");
+    expect(document.getElementById("news-list")).not.toBeNull();
+    expect(document.getElementById("news-state").textContent).toBe(NEWS_LOADING_TEXT);
+    expect(document.getElementById("refresh-news").textContent.trim()).toBe("Обновить");
+    expect(indexHtml).not.toMatch(/class="news-column"[^>]*aria-hidden/);
+  });
+
+  it("loads news with the catalog and forces refresh from both buttons", () => {
+    expect(appJsSource).toContain("void loadNews(false)");
+    expect(appJsSource).not.toContain("Promise.all([loadBuildCatalog(false), loadNews(false)]");
+    expect(appJsSource).toContain('invoke("get_news_feed"');
+    expect(appJsSource).toContain(NEWS_EMPTY_TEXT);
+    expect(appJsSource).toContain(NEWS_LINK_LABEL);
+    expect(appJsSource).not.toContain("window.open");
+    const catalogRefresh = appJsSource.slice(
+      appJsSource.indexOf('$("refresh-builds").addEventListener'),
+      appJsSource.indexOf('$("refresh-news").addEventListener')
+    );
+    expect(catalogRefresh).toContain("loadBuildCatalog(true)");
+    expect(catalogRefresh).toContain("loadNews(true, false)");
+    expect(appJsSource).toContain("loadNews(true, true)");
+    expect(loadNewsInvoke(true).args.forceRefresh).toBe(true);
+    expect(loadNewsInvoke(false).args.forceRefresh).toBe(false);
+  });
+
+  it("refresh-builds reloads news quietly and refresh-news announces", () => {
+    const buildsHandler = appJsSource.slice(
+      appJsSource.indexOf('$("refresh-builds").addEventListener'),
+      appJsSource.indexOf('$("refresh-news").addEventListener')
+    );
+    const newsHandler = appJsSource.slice(
+      appJsSource.indexOf('$("refresh-news").addEventListener'),
+      appJsSource.indexOf("buildSelect.addEventListener")
+    );
+    expect(buildsHandler).toContain("loadNews(true, false)");
+    expect(buildsHandler).not.toContain("loadNews(true, true)");
+    expect(newsHandler).toContain("loadNews(true, true)");
+    expect(newsHandler).not.toContain("loadNews(true, false)");
+    expect(appJsSource).toContain(`if (announce) showToast("${NEWS_UPDATED_TOAST}")`);
+  });
+
+  it("renders items and opens only https links through open_https_url", async () => {
+    const document = new JSDOM("<ul id='news-list'></ul>").window.document;
+    const list = document.getElementById("news-list");
+    const view = newsFeedView({ items: [sample, { ...sample, id: "plain", url: "http://insecure.example" }], source: "Discord", error: null });
+    expect(view.kind).toBe("ready");
+    renderNewsItems(document, list, view.items);
+    expect(list.querySelectorAll(".news-item")).toHaveLength(2);
+    expect(list.querySelector(".news-author").textContent).toBe("A-Project");
+    expect(list.querySelector(".news-title").textContent).toBe("Открытие сезона");
+    expect(list.querySelectorAll(".news-link")).toHaveLength(1);
+    const invoke = vi.fn(async () => null);
+    const link = list.querySelector(".news-link");
+    const request = openExternalLinkInvoke(link.dataset.url);
+    expect(httpsNewsUrl(link.dataset.url)).toBe("https://discord.com/channels/1/2/3");
+    await invoke(request.command, request.args);
+    expect(invoke).toHaveBeenCalledWith("open_https_url", { url: "https://discord.com/channels/1/2/3" });
+  });
+
+  it("shows empty and error copy without dropping a stale list", () => {
+    expect(newsFeedView({ items: [], source: "", error: null }).message).toBe(NEWS_EMPTY_TEXT);
+    const failed = newsFeedView({ items: [], source: "", error: "404 Not Found" });
+    expect(failed.kind).toBe("error");
+    expect(failed.message).toContain("не опубликована");
+    const kept = newsFeedView({
+      items: [sample],
+      source: "Локальный кэш · подпись проверена",
+      error: "connection reset"
+    });
+    expect(kept.kind).toBe("stale");
+    expect(kept.items).toEqual([sample]);
+    expect(kept.toast).toContain("Нет связи");
+  });
+
+  it("paints empty, error and ready states in the news column", () => {
+    const document = new JSDOM(indexHtml).window.document;
+    const state = document.getElementById("news-state");
+    const list = document.getElementById("news-list");
+
+    function paint(feed) {
+      const view = newsFeedView(feed);
+      state.classList.toggle("is-error", view.kind === "error");
+      state.textContent = view.message;
+      if (view.items.length === 0) list.replaceChildren();
+      else renderNewsItems(document, list, view.items);
+      return view;
+    }
+
+    const empty = paint({ items: [], source: "", error: null });
+    expect(empty.kind).toBe("empty");
+    expect(state.textContent).toBe(NEWS_EMPTY_TEXT);
+    expect(state.classList.contains("is-error")).toBe(false);
+    expect(list.querySelector(".news-item")).toBeNull();
+
+    const failed = paint({ items: [], source: "", error: "404 Not Found" });
+    expect(failed.kind).toBe("error");
+    expect(state.classList.contains("is-error")).toBe(true);
+    expect(state.textContent).toContain("не опубликована");
+    expect(list.querySelector(".news-item")).toBeNull();
+
+    const ready = paint({ items: [sample], source: "Discord", error: null });
+    expect(ready.kind).toBe("ready");
+    expect(state.classList.contains("is-error")).toBe(false);
+    expect(state.textContent).toBe("Discord");
+    expect(list.querySelector(".news-title").textContent).toBe("Открытие сезона");
+    expect(list.querySelector(".news-link").textContent).toBe(NEWS_LINK_LABEL);
+
+    expect(appJsSource).toContain("Пока нет новостей · ${newsSource}");
+    expect(appJsSource).toContain('newsSource || "Discord"');
+    expect(appJsSource).toContain('state.classList.add("is-error")');
   });
 });

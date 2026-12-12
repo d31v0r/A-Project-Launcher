@@ -9,7 +9,7 @@ A-Project — runbook администратора
 2) Distribution (каталог / манифесты / новости)
    - private: %USERPROFILE%\.aproject\distribution-ed25519.private
    - public:  vars.APROJECT_DISTRIBUTION_PUBLIC_KEY (встраивается в EXE)
-3) Будущий Discord join-ticket — отдельная пара, см. docs/discord-auth-arclight.txt
+3) Discord2FA bot token — только на игровом сервере, см. docs/discord-auth-arclight.txt
 
 Выпуск сборки игры (Distribution)
 ---------------------------------
@@ -78,16 +78,20 @@ Signature mismatch / stale cache
 [ ] Cargo.toml version == tauri.conf.json version == CHANGELOG заголовок
 [ ] ui показывает ту же версию (fallback в app.js)
 [ ] cargo test --all-targets (локально или доверить CI)
-[ ] vars: TAURI_UPDATER_PUBLIC_KEY, APROJECT_DISTRIBUTION_PUBLIC_KEY
+[ ] vars: TAURI_UPDATER_PUBLIC_KEY, APROJECT_DISTRIBUTION_PUBLIC_KEY, APROJECT_DISCORD_CLIENT_ID
+    (пустой Discord client id валит release job; PR-сборка build.yml при пустом id проходит)
 [ ] secrets: TAURI_SIGNING_PRIVATE_KEY (+ password если есть)
 [ ] pubkey в tauri.conf.json совпадает с var
 [ ] Distribution: catalog + manifests + news подписаны актуальным ключом и запушены
 [ ] git tag vX.Y.Z && git push origin vX.Y.Z
 [ ] Actions: NSIS + .sig + latest.json в GitHub Release
-[ ] Smoke с установленного 0.5.1/0.5.2: Настройки → Проверить обновления → установить
-[ ] Smoke: Обновить сборки, Обновить новости, Play на main
-[ ] Smoke: ссылка «Открыть в Discord» из новости открывает браузер
-[ ] Smoke: Сервис открывается офлайн (кэш каталога)
+[ ] Smoke с установленной предыдущей версии: Настройки → Проверить → установить
+[ ] Smoke: «Обновить сборки» обновляет каталог и ленту новостей (force refresh)
+[ ] Smoke: кнопка «Обновить» в колонке новостей
+[ ] Smoke: Play на recommended-сборке (сейчас build3)
+[ ] Smoke: «Открыть в Discord» из новости открывает браузер
+[ ] Smoke: Discord-вход; крестик при включённом трее скрывает окно, при выключенном — выходит
+[ ] Smoke: Discord2FA на прод-гильдии 830123108127997962 (forceLink, канал Link)
 
 Откат
 -----

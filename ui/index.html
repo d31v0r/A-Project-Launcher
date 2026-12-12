@@ -54,7 +54,7 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-meta">
         <button class="sidebar-link" id="developer-link" type="button" title="Сайт разработчика">Разработчик</button>
-        <span class="launcher-version" id="launcher-version">v0.5.20</span>
+        <span class="launcher-version" id="launcher-version">v0.5.21</span>
       </div>
     </aside>
 
@@ -128,7 +128,14 @@
               </div>
             </section>
 
-            <aside class="news-column" aria-hidden="true"></aside>
+            <aside class="news-column" aria-label="Новости">
+              <div class="news-heading">
+                <h2>Новости</h2>
+                <button class="text-button" id="refresh-news" type="button">Обновить</button>
+              </div>
+              <p class="news-state" id="news-state" aria-live="polite">Загружаем новости…</p>
+              <ul class="news-list" id="news-list" aria-label="Лента новостей"></ul>
+            </aside>
           </div>
         </section>
 

@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DISCORD_INVITE_URL: &str = "https://discord.gg/ks2D7j7295";
+pub const DISCORD_INVITE_URL: &str = "https://discord.gg/89zsuepPN";
 pub const DEVELOPER_URL: &str = "https://codexdev.ru";
 pub const BUTTON_JOIN_LABEL: &str = "Присоединиться";
 pub const BUTTON_DEVELOPER_LABEL: &str = "Разработчик";
