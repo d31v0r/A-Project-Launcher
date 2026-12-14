@@ -10,10 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
-const DISCORD_CLIENT_ID: &str = match option_env!("APROJECT_DISCORD_CLIENT_ID") {
-    Some(value) => value,
-    None => "",
-};
+const DISCORD_CLIENT_ID: &str = env!("APROJECT_DISCORD_CLIENT_ID");
 pub const DEEP_LINK_SCHEME: &str = "a-project-launcher";
 pub const REDIRECT_URI: &str = "a-project-launcher://callback";
 const AUTHORIZE_URL: &str = "https://discord.com/api/oauth2/authorize";

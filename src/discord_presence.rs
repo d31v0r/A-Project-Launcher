@@ -4,8 +4,8 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DISCORD_INVITE_URL: &str = "https://discord.gg/89zsuepPN";
-pub const DEVELOPER_URL: &str = "https://codexdev.ru";
+pub const DISCORD_INVITE_URL: &str = env!("APROJECT_DISCORD_INVITE_URL");
+pub const DEVELOPER_URL: &str = env!("APROJECT_DEVELOPER_URL");
 pub const BUTTON_JOIN_LABEL: &str = "Присоединиться";
 pub const BUTTON_DEVELOPER_LABEL: &str = "Разработчик";
 pub const PRESENCE_LARGE_IMAGE: &str = "icon";
@@ -14,10 +14,7 @@ pub const IDLE_DETAILS: &str = "В лаунчере A-Project";
 pub const IDLE_STATE: &str = "Готов к запуску";
 pub const PLAYING_DETAILS: &str = "Играет на A-Project";
 
-const DISCORD_CLIENT_ID: &str = match option_env!("APROJECT_DISCORD_CLIENT_ID") {
-    Some(value) => value,
-    None => "",
-};
+const DISCORD_CLIENT_ID: &str = env!("APROJECT_DISCORD_CLIENT_ID");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceMode {

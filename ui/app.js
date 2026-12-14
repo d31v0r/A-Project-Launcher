@@ -65,8 +65,14 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.21",
-  data_directory: "%LOCALAPPDATA%\\A-Project Launcher"
+  launcher_version: "0.5.22",
+  data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
+  discord_invite_url: "https://discord.gg/89zsuepPN",
+  developer_url: "https://codexdev.ru"
+};
+let branding = {
+  discordInviteUrl: previewState.discord_invite_url,
+  developerUrl: previewState.developer_url
 };
 let previewDiscord = {
   configured: true,
@@ -182,7 +188,7 @@ async function previewInvoke(command, args = {}) {
             body: "Сервер A-Project снова онлайн. Заходите через лаунчер и следите за обновлениями в Discord.",
             author: "A-Project",
             published_at: "2026-03-09T12:00:00Z",
-            url: "https://discord.gg/89zsuepPN"
+            url: previewState.discord_invite_url
           },
           {
             id: "preview-2",
@@ -652,7 +658,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.21"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.22"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -660,6 +666,8 @@ async function loadSettings() {
   $("fullscreen").checked = Boolean(settings.fullscreen);
   $("close-to-tray").checked = settings.close_to_tray !== false;
   $("hide-on-game-launch").checked = settings.hide_on_game_launch !== false;
+  branding.discordInviteUrl = String(settings.discord_invite_url || branding.discordInviteUrl || "");
+  branding.developerUrl = String(settings.developer_url || branding.developerUrl || "");
   renderResolutionState();
   syncCloseButtonTitle();
 }
@@ -741,6 +749,18 @@ async function persistTraySettingsFromToggle() {
   } catch (error) {
     showToast(String(error), true);
   }
+}
+
+let memoryPersistTimer = null;
+const MEMORY_PERSIST_DEBOUNCE_MS = 400;
+
+function scheduleMemoryPersist() {
+  clearTimeout(memoryPersistTimer);
+  memoryPersistTimer = setTimeout(() => {
+    void persistGameSettings().catch((error) => {
+      showToast(String(error), true);
+    });
+  }, MEMORY_PERSIST_DEBOUNCE_MS);
 }
 
 function applyDiscordStatus(status) {
@@ -900,12 +920,30 @@ async function startGame() {
   }
 }
 
+function formatProgressMessage(message, percent) {
+  const text = String(message || "").trim();
+  if (!Number.isFinite(percent)) {
+    return text;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(percent))));
+  if (!text) {
+    return `${clamped}%`;
+  }
+  if (/(^|\s)\d{1,3}%(\s|$)/.test(text)) {
+    return text;
+  }
+  return `${text} · ${clamped}%`;
+}
+
 function handleProgress(payload) {
   if (typeof payload.percent === "number") {
     $("progress-track").hidden = false;
     $("progress-fill").style.width = `${Math.max(0, Math.min(100, payload.percent))}%`;
   }
-  $("progress-message").textContent = payload.message || "";
+  $("progress-message").textContent = formatProgressMessage(
+    payload.message || "",
+    payload.percent
+  );
 
   if (payload.stage === "game-exited") {
     setBusy(false);
@@ -1166,7 +1204,12 @@ async function init() {
   $("nav-play").addEventListener("click", () => setPage("play"));
   $("nav-settings").addEventListener("click", () => setPage("settings"));
   $("developer-link").addEventListener("click", () => {
-    void invoke("open_https_url", { url: "https://codexdev.ru" }).catch((error) => {
+    const developerUrl = branding.developerUrl;
+    if (!developerUrl) {
+      showToast("Ссылка на разработчика не настроена.", true);
+      return;
+    }
+    void invoke("open_https_url", { url: developerUrl }).catch((error) => {
       showToast(String(error), true);
     });
   });
@@ -1222,12 +1265,19 @@ async function init() {
   });
   playButton.addEventListener("click", startGame);
   usernameInput.addEventListener("keydown", (event) => { if (event.key === "Enter") startGame(); });
-  memoryRange.addEventListener("input", () => setMemoryGb(memoryRange.value, "range"));
+  memoryRange.addEventListener("input", () => {
+    setMemoryGb(memoryRange.value, "range");
+    scheduleMemoryPersist();
+  });
   memoryInput.addEventListener("input", () => {
     if (memoryInput.value === "") return;
     setMemoryGb(memoryInput.value, "input");
+    scheduleMemoryPersist();
   });
-  memoryInput.addEventListener("change", () => setMemoryGb(memoryInput.value || MEMORY_MIN_GB, "both"));
+  memoryInput.addEventListener("change", () => {
+    setMemoryGb(memoryInput.value || MEMORY_MIN_GB, "both");
+    scheduleMemoryPersist();
+  });
   $("custom-resolution").addEventListener("change", renderResolutionState);
   $("save-settings").addEventListener("click", saveSettings);
   $("check-updates").addEventListener("click", () => checkLauncherUpdate(false));

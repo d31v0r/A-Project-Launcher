@@ -16,7 +16,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use tauri::{AppHandle, Emitter, Manager};
@@ -36,22 +36,16 @@ fn hide_console(command: &mut Command) -> &mut Command {
 }
 
 const APP_NAME: &str = "A-Project Launcher";
-const DEFAULT_MINECRAFT_VERSION: &str = "1.20.1";
-const DEFAULT_FORGE_VERSION: &str = "47.4.29";
-const DEFAULT_CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/catalog/index.json";
-const DEFAULT_NEWS_URL: &str =
-    "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/news/index.json";
+const DEFAULT_MINECRAFT_VERSION: &str = env!("APROJECT_DEFAULT_MINECRAFT_VERSION");
+const DEFAULT_FORGE_VERSION: &str = env!("APROJECT_DEFAULT_FORGE_VERSION");
+const DEFAULT_CATALOG_URL: &str = env!("APROJECT_CATALOG_URL");
+const DEFAULT_NEWS_URL: &str = env!("APROJECT_NEWS_URL");
+const DISCORD_INVITE_URL: &str = env!("APROJECT_DISCORD_INVITE_URL");
+const DEVELOPER_URL: &str = env!("APROJECT_DEVELOPER_URL");
 // Public Ed25519 key used to verify the exact bytes of the catalog and build manifests.
 // This key is public and is embedded from the GitHub Actions repository variable.
-const DISTRIBUTION_PUBLIC_KEY_HEX: &str = match option_env!("APROJECT_DISTRIBUTION_PUBLIC_KEY") {
-    Some(value) => value,
-    None => "",
-};
-const DEFAULT_UPDATER_ENDPOINT: &str = match option_env!("TAURI_UPDATER_ENDPOINT") {
-    Some(value) => value,
-    None => "",
-};
+const DISTRIBUTION_PUBLIC_KEY_HEX: &str = env!("APROJECT_DISTRIBUTION_PUBLIC_KEY");
+const DEFAULT_UPDATER_ENDPOINT: &str = env!("TAURI_UPDATER_ENDPOINT");
 const MAX_CATALOG_BUILDS: usize = 100;
 const MAX_MANIFEST_FILES: usize = 2_000;
 const MAX_NEWS_ITEMS: usize = 50;
@@ -107,6 +101,8 @@ pub struct SettingsData {
     pub hide_on_game_launch: bool,
     pub launcher_version: String,
     pub data_directory: String,
+    pub discord_invite_url: String,
+    pub developer_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -525,6 +521,8 @@ fn settings_data(config: &LauncherConfig, paths: &AppPaths) -> SettingsData {
         hide_on_game_launch: config.hide_on_game_launch,
         launcher_version: env!("CARGO_PKG_VERSION").to_string(),
         data_directory: paths.root.display().to_string(),
+        discord_invite_url: DISCORD_INVITE_URL.to_string(),
+        developer_url: DEVELOPER_URL.to_string(),
     }
 }
 
@@ -2181,12 +2179,26 @@ fn ensure_forge_installer(
     );
     emit_progress(app, "forge", "Скачиваем установщик Forge…", 64, "running");
     let client = http_client()?;
+    let app_forge = app.clone();
+    let mut on_progress = |downloaded: u64, total: Option<u64>| {
+        if let Some(file_percent) = download_progress_percent(downloaded, total) {
+            let percent = map_download_percent(file_percent, 64, 70);
+            emit_progress(
+                &app_forge,
+                "forge",
+                &format!("Скачиваем установщик Forge… · {file_percent}%"),
+                percent,
+                "running",
+            );
+        }
+    };
     let (temp, _) = stream_download_to_temp(
         client,
         &url,
         MAX_DOWNLOAD_BYTES,
         "Forge installer",
         &installer_path,
+        Some(&mut on_progress),
     )?;
     if let Err(error) = validate_forge_installer_archive(&temp)
         .context("Forge Maven вернул архив без обязательного install_profile.json")
@@ -2484,12 +2496,43 @@ fn download_managed_files_parallel(
                     };
                     let Some(job) = job else { break };
                     let download = (|| -> Result<()> {
+                        let app_job = app.clone();
+                        let job_path = job.path.clone();
+                        let done_before = completed.load(Ordering::SeqCst);
+                        let mut on_progress = move |downloaded: u64, content_length: Option<u64>| {
+                            if let Some(file_percent) =
+                                download_progress_percent(downloaded, content_length)
+                            {
+                                let base = 81
+                                    + (((done_before as u16) * 12) / total.max(1) as u16).min(12)
+                                        as u8;
+                                let next = 81
+                                    + ((((done_before + 1) as u16) * 12) / total.max(1) as u16)
+                                        .min(12) as u8;
+                                let percent = map_download_percent(
+                                    file_percent,
+                                    base.min(93),
+                                    next.max(base).min(93),
+                                );
+                                emit_progress(
+                                    &app_job,
+                                    "sync",
+                                    &format!(
+                                        "Обновляем файлы сборки ({}/{total}) · {file_percent}% — {job_path}",
+                                        done_before + 1
+                                    ),
+                                    percent,
+                                    "running",
+                                );
+                            }
+                        };
                         let (temp, actual_hash) = stream_download_to_temp(
                             client,
                             &job.url,
                             MAX_DOWNLOAD_BYTES,
                             &job.path,
                             &job.destination,
+                            Some(&mut on_progress),
                         )?;
                         if actual_hash != job.expected {
                             let _ = fs::remove_file(&temp);
@@ -2512,7 +2555,7 @@ fn download_managed_files_parallel(
                             emit_progress(
                                 &app,
                                 "sync",
-                                &format!("Обновляем файлы сборки ({done}/{total})…"),
+                                &format!("Обновляем файлы сборки ({done}/{total}) · {percent}%"),
                                 percent,
                                 "running",
                             );
@@ -2718,12 +2761,27 @@ fn ensure_java(java_root: &Path, major: u8, app: &AppHandle) -> Result<PathBuf> 
     let staging = parent.join(format!(".runtime-java{major}.staging-{stamp}"));
     let backup = parent.join(format!(".runtime-java{major}.backup-{stamp}"));
 
+    let app_java = app.clone();
+    let major_label = major;
+    let mut on_progress = move |downloaded: u64, total: Option<u64>| {
+        if let Some(file_percent) = download_progress_percent(downloaded, total) {
+            let percent = map_download_percent(file_percent, 6, 10);
+            emit_progress(
+                &app_java,
+                "java",
+                &format!("Скачиваем Temurin JRE {major_label}… · {file_percent}%"),
+                percent,
+                "running",
+            );
+        }
+    };
     let (temp_archive, _) = stream_download_to_temp(
         client,
         &url,
         MAX_DOWNLOAD_BYTES,
         "архив Java",
         &archive_path,
+        Some(&mut on_progress),
     )?;
     if let Err(error) = commit_temp_file(&temp_archive, &archive_path) {
         let _ = fs::remove_file(&temp_archive);
@@ -3000,12 +3058,23 @@ fn download_bytes_limited(
     Ok(bytes)
 }
 
+fn download_progress_percent(downloaded: u64, content_length: Option<u64>) -> Option<u8> {
+    let total = content_length.filter(|size| *size > 0)?;
+    Some(((downloaded.saturating_mul(100)) / total).min(100) as u8)
+}
+
+fn map_download_percent(file_percent: u8, stage_start: u8, stage_end: u8) -> u8 {
+    let span = stage_end.saturating_sub(stage_start) as u16;
+    (stage_start as u16 + (span * file_percent as u16) / 100).min(u8::MAX as u16) as u8
+}
+
 fn stream_download_to_temp(
     client: &Client,
     url: &str,
     max_bytes: usize,
     label: &str,
     destination: &Path,
+    mut on_progress: Option<&mut dyn FnMut(u64, Option<u64>)>,
 ) -> Result<(PathBuf, String)> {
     let response = client
         .get(url)
@@ -3016,10 +3085,8 @@ fn stream_download_to_temp(
     if response.url().scheme() != "https" {
         bail!("Ссылка {label} перенаправила на небезопасный HTTP-адрес. Разрешён только HTTPS.");
     }
-    if response
-        .content_length()
-        .is_some_and(|size| size > max_bytes as u64)
-    {
+    let content_length = response.content_length();
+    if content_length.is_some_and(|size| size > max_bytes as u64) {
         bail!(
             "Размер {label} превышает допустимый лимит {} МБ.",
             max_bytes / (1024 * 1024)
@@ -3049,6 +3116,9 @@ fn stream_download_to_temp(
         let mut total = 0_usize;
         let mut buffer = vec![0_u8; SHA256_READ_BUFFER];
         let mut body = response;
+        let mut last_emit = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
         loop {
             let count = body
                 .read(&mut buffer)
@@ -3069,6 +3139,16 @@ fn stream_download_to_temp(
             temporary
                 .write_all(&buffer[..count])
                 .with_context(|| format!("Не удалось записать {label}"))?;
+            if let Some(callback) = on_progress.as_mut() {
+                let force = content_length.is_some_and(|size| total as u64 >= size);
+                if force || last_emit.elapsed() >= Duration::from_millis(200) {
+                    callback(total as u64, content_length);
+                    last_emit = Instant::now();
+                }
+            }
+        }
+        if let Some(callback) = on_progress.as_mut() {
+            callback(total as u64, content_length.or(Some(total as u64)));
         }
         temporary.sync_all()?;
         Ok(encode_hex(&hasher.finalize()[..]))
@@ -3597,6 +3677,17 @@ mod tests {
         assert!(!config.fullscreen);
         assert!(config.close_to_tray);
         assert!(config.hide_on_game_launch);
+    }
+
+    #[test]
+    fn download_progress_helpers_clamp_and_map_ranges() {
+        assert_eq!(super::download_progress_percent(50, Some(100)), Some(50));
+        assert_eq!(super::download_progress_percent(100, Some(100)), Some(100));
+        assert_eq!(super::download_progress_percent(10, None), None);
+        assert_eq!(super::download_progress_percent(10, Some(0)), None);
+        assert_eq!(super::map_download_percent(0, 64, 70), 64);
+        assert_eq!(super::map_download_percent(100, 64, 70), 70);
+        assert_eq!(super::map_download_percent(50, 6, 10), 8);
     }
 
     #[test]
@@ -4155,5 +4246,7 @@ mod tests {
         assert!(!settings.close_to_tray);
         assert!(!settings.hide_on_game_launch);
         assert!(settings.data_directory.contains("aproject-settings-"));
+        assert_eq!(settings.discord_invite_url, env!("APROJECT_DISCORD_INVITE_URL"));
+        assert_eq!(settings.developer_url, env!("APROJECT_DEVELOPER_URL"));
     }
 }

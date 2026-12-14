@@ -1,7 +1,9 @@
 export const DISCORD_LOGIN_BUTTON_LABEL = "Войти";
 export const DISCORD_LOGIN_PENDING_LABEL = "Ожидание браузера…";
-export const DISCORD_INVITE_URL = "https://discord.gg/89zsuepPN";
-export const DEVELOPER_URL = "https://codexdev.ru";
+export const FALLBACK_DISCORD_INVITE_URL = "https://discord.gg/89zsuepPN";
+export const FALLBACK_DEVELOPER_URL = "https://codexdev.ru";
+export const DISCORD_INVITE_URL = FALLBACK_DISCORD_INVITE_URL;
+export const DEVELOPER_URL = FALLBACK_DEVELOPER_URL;
 export const PRESENCE_JOIN_BUTTON_LABEL = "Присоединиться";
 export const PRESENCE_DEVELOPER_BUTTON_LABEL = "Разработчик";
 export const PRESENCE_LARGE_IMAGE = "icon";
@@ -15,13 +17,15 @@ export function openExternalLinkInvoke(url) {
   };
 }
 
-export function presenceContract() {
+export function presenceContract(branding = {}) {
+  const discordInviteUrl = branding.discordInviteUrl || FALLBACK_DISCORD_INVITE_URL;
+  const developerUrl = branding.developerUrl || FALLBACK_DEVELOPER_URL;
   return {
     buttons: [
-      { label: PRESENCE_JOIN_BUTTON_LABEL, url: DISCORD_INVITE_URL },
-      { label: PRESENCE_DEVELOPER_BUTTON_LABEL, url: DEVELOPER_URL }
+      { label: PRESENCE_JOIN_BUTTON_LABEL, url: discordInviteUrl },
+      { label: PRESENCE_DEVELOPER_BUTTON_LABEL, url: developerUrl }
     ],
-    developerUrl: DEVELOPER_URL,
+    developerUrl,
     idleState: PRESENCE_IDLE_STATE,
     largeImage: PRESENCE_LARGE_IMAGE
   };
@@ -115,6 +119,27 @@ export function catalogErrorKeepsBuilds(buildsLength, forceRemote) {
 export function catalogRefreshErrorToast(detail) {
   return `Не удалось обновить список: ${String(detail || "неизвестная ошибка")}`;
 }
+
+export function formatProgressMessage(message, percent) {
+  const text = String(message || "").trim();
+  if (!Number.isFinite(percent)) {
+    return text;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(percent))));
+  if (!text) {
+    return `${clamped}%`;
+  }
+  if (/(^|\s)\d{1,3}%(\s|$)/.test(text)) {
+    return text;
+  }
+  return `${text} · ${clamped}%`;
+}
+
+export function memoryChangeMustPersistImmediately() {
+  return true;
+}
+
+export const MEMORY_PERSIST_DEBOUNCE_MS = 400;
 
 export function clampMemoryGb(value) {
   const parsed = Number(value);
@@ -538,11 +563,11 @@ export const REQUIRED_EVENT_BINDINGS = [
   },
   {
     needle: "memoryRange.addEventListener(\"input\"",
-    mustContain: "setMemoryGb"
+    mustContain: "scheduleMemoryPersist"
   },
   {
     needle: "memoryInput.addEventListener(\"change\"",
-    mustContain: "setMemoryGb"
+    mustContain: "scheduleMemoryPersist"
   },
   {
     needle: '$("custom-resolution").addEventListener("change"',
@@ -550,6 +575,6 @@ export const REQUIRED_EVENT_BINDINGS = [
   },
   {
     needle: '$("developer-link").addEventListener("click"',
-    mustContain: "https://codexdev.ru"
+    mustContain: "developerUrl"
   }
 ];

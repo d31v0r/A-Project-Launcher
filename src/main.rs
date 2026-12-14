@@ -21,10 +21,7 @@ use url::Url;
 // The public key is embedded at compile time from the GitHub Actions repository
 // variable TAURI_UPDATER_PUBLIC_KEY. It is not secret. The matching private key
 // must remain in GitHub Actions secrets and must never be shipped in the app.
-const TAURI_UPDATER_PUBLIC_KEY: &str = match option_env!("TAURI_UPDATER_PUBLIC_KEY") {
-    Some(value) => value,
-    None => "",
-};
+const TAURI_UPDATER_PUBLIC_KEY: &str = env!("TAURI_UPDATER_PUBLIC_KEY");
 
 #[derive(Default)]
 struct LauncherState {

@@ -38,6 +38,9 @@ import {
   newsEmptyMessage,
   newsFeedView,
   maximizeButtonTitle,
+  formatProgressMessage,
+  MEMORY_PERSIST_DEBOUNCE_MS,
+  memoryChangeMustPersistImmediately,
   memoryGbToMb,
   memoryMbToGb,
   navButtonForPage,
@@ -178,6 +181,13 @@ describe("memory and resolution", () => {
     expect(clampMemoryGb("nope")).toBe(MEMORY_MIN_GB);
     expect(memoryGbToMb(6)).toBe(6144);
     expect(memoryMbToGb(8192)).toBe(8);
+  });
+
+  it("requires immediate memory persist with debounce", () => {
+    expect(memoryChangeMustPersistImmediately()).toBe(true);
+    expect(MEMORY_PERSIST_DEBOUNCE_MS).toBe(400);
+    expect(formatProgressMessage("Скачиваем Java", 42)).toBe("Скачиваем Java · 42%");
+    expect(formatProgressMessage("Уже 10%", 10)).toBe("Уже 10%");
   });
 
   it("validates custom resolution bounds", () => {

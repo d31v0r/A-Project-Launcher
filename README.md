@@ -2,7 +2,7 @@
 
 Windows x64 Minecraft launcher for the A-Project network. Built with **Rust** and **Tauri 2**. UI stays minimal on purpose.
 
-**Current version:** `0.5.21`  
+**Current version:** `0.5.22`  
 **License:** [MIT](LICENSE)  
 **Homepage:** [codexdev.ru](https://codexdev.ru)  
 **Related repos:** [A-Project-Distribution](https://github.com/d31v0r/A-Project-Distribution) · [A-Project-Admin](https://github.com/d31v0r/A-Project-Admin)
@@ -220,6 +220,12 @@ Repository **variables**:
 | `TAURI_UPDATER_PUBLIC_KEY` | Embedded updater pubkey |
 | `APROJECT_DISTRIBUTION_PUBLIC_KEY` | Embedded Distribution Ed25519 pubkey |
 | `APROJECT_DISCORD_CLIENT_ID` | Discord OAuth2 Public Client ID. Required on tag releases; PR builds still pass if it is empty. |
+| `APROJECT_CATALOG_URL` | Signed builds catalog HTTPS URL (fallback: Distribution `catalog/index.json`) |
+| `APROJECT_NEWS_URL` | Signed news feed HTTPS URL (fallback: Distribution `news/index.json`) |
+| `APROJECT_DISCORD_INVITE_URL` | Rich Presence / branding Discord invite |
+| `APROJECT_DEVELOPER_URL` | Developer site URL for sidebar / Presence |
+| `APROJECT_DEFAULT_MINECRAFT_VERSION` | Fallback Minecraft version when catalog omits it |
+| `APROJECT_DEFAULT_FORGE_VERSION` | Fallback Forge version when catalog omits it |
 
 Repository **secrets**:
 
@@ -232,7 +238,7 @@ Release checklist:
 
 1. Bump the same SemVer in `Cargo.toml` and `tauri.conf.json`.
 2. Update `CHANGELOG.md`.
-3. Commit, push, tag (`v0.5.21`), push the tag.
+3. Commit, push, tag (`v0.5.22`), push the tag.
 4. Confirm the Release has NSIS + `.sig` + `latest.json`.
 5. In an already-signed install: **Settings → Check for updates**.
 

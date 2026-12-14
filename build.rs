@@ -8,6 +8,12 @@ fn main() {
         "TAURI_UPDATER_PUBLIC_KEY",
         "TAURI_UPDATER_ENDPOINT",
         "APROJECT_DISCORD_CLIENT_ID",
+        "APROJECT_CATALOG_URL",
+        "APROJECT_NEWS_URL",
+        "APROJECT_DISCORD_INVITE_URL",
+        "APROJECT_DEVELOPER_URL",
+        "APROJECT_DEFAULT_MINECRAFT_VERSION",
+        "APROJECT_DEFAULT_FORGE_VERSION",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
 
@@ -33,10 +39,32 @@ fn main() {
             }
             value = trimmed.to_string();
         }
+        value = embed_or_default(name, value.trim());
         println!("cargo:rustc-env={name}={value}");
     }
 
     tauri_build::build()
+}
+
+fn embed_or_default(name: &str, value: &str) -> String {
+    if !value.is_empty() {
+        return value.to_string();
+    }
+    match name {
+        "APROJECT_CATALOG_URL" => {
+            "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/catalog/index.json"
+                .to_string()
+        }
+        "APROJECT_NEWS_URL" => {
+            "https://raw.githubusercontent.com/d31v0r/A-Project-Distribution/main/news/index.json"
+                .to_string()
+        }
+        "APROJECT_DISCORD_INVITE_URL" => "https://discord.gg/89zsuepPN".to_string(),
+        "APROJECT_DEVELOPER_URL" => "https://codexdev.ru".to_string(),
+        "APROJECT_DEFAULT_MINECRAFT_VERSION" => "1.20.1".to_string(),
+        "APROJECT_DEFAULT_FORGE_VERSION" => "47.4.29".to_string(),
+        _ => String::new(),
+    }
 }
 
 fn read_updater_pubkey_from_conf() -> Option<String> {

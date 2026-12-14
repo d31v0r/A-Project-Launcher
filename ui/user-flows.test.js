@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.21 in the shell and app fallbacks", () => {
+  it("shows version 0.5.22 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.21");
-    expect(appJsSource).toContain('launcher_version: "0.5.21"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.21"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.22");
+    expect(appJsSource).toContain('launcher_version: "0.5.22"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.22"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -130,6 +130,30 @@ describe("static UI contracts", () => {
 
   it("hides scrollbars in CSS", () => {
     expect(stylesCss).toMatch(/scrollbar-width:\s*none/);
+  });
+
+  it("keeps Unbounded descenders visible on display titles", () => {
+    const authTitle = stylesCss.slice(
+      stylesCss.indexOf(".auth-gate-title"),
+      stylesCss.indexOf(".auth-gate-copy")
+    );
+    expect(authTitle).toMatch(/line-height:\s*1\.25/);
+    expect(authTitle).toMatch(/overflow:\s*visible/);
+    expect(authTitle).toMatch(/padding-block:/);
+
+    const buildTitle = stylesCss.slice(
+      stylesCss.indexOf("\nh1 {"),
+      stylesCss.indexOf(".build-description")
+    );
+    expect(buildTitle).toMatch(/line-height:\s*1\.25/);
+    expect(buildTitle).toMatch(/overflow:\s*visible/);
+
+    const titlebarTitle = stylesCss.slice(
+      stylesCss.indexOf(".titlebar-title"),
+      stylesCss.indexOf(".titlebar-controls")
+    );
+    expect(titlebarTitle).toMatch(/line-height:\s*1\.25/);
+    expect(titlebarTitle).toMatch(/overflow:\s*visible/);
   });
 
   it("does not call removed helpers that would throw at runtime", () => {
@@ -433,25 +457,25 @@ describe("play / discord / catalog user decisions", () => {
 describe("rich presence and public links", () => {
   it("keeps UI and Rust presence buttons plus icon asset key", () => {
     const presenceRs = readFileSync(join(rootDir, "src", "discord_presence.rs"), "utf8");
-    expect(presenceRs).toContain(`"${DEVELOPER_URL}"`);
-    expect(presenceRs).toContain(`"${DISCORD_INVITE_URL}"`);
+    expect(presenceRs).toContain('env!("APROJECT_DEVELOPER_URL")');
+    expect(presenceRs).toContain('env!("APROJECT_DISCORD_INVITE_URL")');
     expect(presenceRs).toContain(`"${PRESENCE_JOIN_BUTTON_LABEL}"`);
     expect(presenceRs).toContain(`"${PRESENCE_DEVELOPER_BUTTON_LABEL}"`);
     expect(presenceRs).toContain(`"${PRESENCE_IDLE_STATE}"`);
     expect(presenceRs).toContain(`PRESENCE_LARGE_IMAGE: &str = "${PRESENCE_LARGE_IMAGE}"`);
     expect(presenceRs).toContain("append_buttons");
     expect(mainRs).toContain("discord_presence::start()");
-    expect(appJsSource).toContain(`url: "${DEVELOPER_URL}"`);
+    expect(appJsSource).toContain("branding.developerUrl");
     expect(indexHtml).not.toContain("discord-community-link");
   });
 
-  it("matches presence invite 89zsuepPN to the Rust constant", () => {
-    const presenceRs = readFileSync(join(rootDir, "src", "discord_presence.rs"), "utf8");
+  it("loads Discord invite and developer URL from settings branding", () => {
     expect(DISCORD_INVITE_URL).toBe("https://discord.gg/89zsuepPN");
-    expect(presenceRs).toContain(
-      `pub const DISCORD_INVITE_URL: &str = "${DISCORD_INVITE_URL}";`
-    );
-    expect(appJsSource).toContain(`"${DISCORD_INVITE_URL}"`);
+    expect(DEVELOPER_URL).toBe("https://codexdev.ru");
+    expect(appJsSource).toContain("settings.discord_invite_url");
+    expect(appJsSource).toContain("settings.developer_url");
+    expect(appJsSource).toContain("branding.discordInviteUrl");
+    expect(appJsSource).toContain("scheduleMemoryPersist");
   });
 
   it("opens developer site through open_https_url", async () => {
