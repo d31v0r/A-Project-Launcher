@@ -47,9 +47,21 @@ struct AppUpdateResponse {
     update: Option<AppUpdateInfo>,
 }
 
+async fn run_blocking<T, E, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("Фоновая задача лаунчера упала: {error}"))?
+        .map_err(|error| format!("{error:#}"))
+}
+
 #[tauri::command]
-fn load_settings() -> Result<launcher::SettingsData, String> {
-    launcher::get_settings().map_err(|error| format!("{error:#}"))
+async fn load_settings() -> Result<launcher::SettingsData, String> {
+    run_blocking(launcher::get_settings).await
 }
 
 #[tauri::command]
@@ -63,7 +75,7 @@ fn handle_window_close(window: tauri::WebviewWindow, close_to_tray: bool) {
 }
 
 #[tauri::command]
-fn save_game_settings(
+async fn save_game_settings(
     memory_mb: u32,
     custom_resolution: bool,
     resolution_width: u32,
@@ -72,57 +84,58 @@ fn save_game_settings(
     close_to_tray: bool,
     hide_on_game_launch: bool,
 ) -> Result<launcher::SettingsData, String> {
-    launcher::update_game_settings(
-        memory_mb,
-        custom_resolution,
-        resolution_width,
-        resolution_height,
-        fullscreen,
-        close_to_tray,
-        hide_on_game_launch,
-    )
-    .map_err(|error| format!("{error:#}"))
+    run_blocking(move || {
+        launcher::update_game_settings(
+            memory_mb,
+            custom_resolution,
+            resolution_width,
+            resolution_height,
+            fullscreen,
+            close_to_tray,
+            hide_on_game_launch,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-fn load_build_catalog(force_refresh: bool) -> Result<launcher::BuildCatalogResponse, String> {
-    launcher::get_build_catalog(force_refresh).map_err(|error| format!("{error:#}"))
+async fn load_build_catalog(force_refresh: bool) -> Result<launcher::BuildCatalogResponse, String> {
+    run_blocking(move || launcher::get_build_catalog(force_refresh)).await
 }
 
 #[tauri::command]
-fn select_build(build_id: String) -> Result<launcher::BuildCatalogResponse, String> {
-    launcher::select_build(&build_id).map_err(|error| format!("{error:#}"))
+async fn select_build(build_id: String) -> Result<launcher::BuildCatalogResponse, String> {
+    run_blocking(move || launcher::select_build(&build_id)).await
 }
 
 #[tauri::command]
-fn get_build_mods(build_id: String) -> Result<launcher::BuildModsResponse, String> {
-    launcher::get_build_mods(&build_id).map_err(|error| format!("{error:#}"))
+async fn get_build_mods(build_id: String) -> Result<launcher::BuildModsResponse, String> {
+    run_blocking(move || launcher::get_build_mods(&build_id)).await
 }
 
 #[tauri::command]
-fn get_local_build_statuses() -> Result<Vec<launcher::LocalBuildStatus>, String> {
-    launcher::get_local_build_statuses().map_err(|error| format!("{error:#}"))
+async fn get_local_build_statuses() -> Result<Vec<launcher::LocalBuildStatus>, String> {
+    run_blocking(launcher::get_local_build_statuses).await
 }
 
 #[tauri::command]
-fn get_news_feed(force_refresh: bool) -> Result<launcher::NewsFeedResponse, String> {
-    launcher::get_news_feed(force_refresh).map_err(|error| format!("{error:#}"))
+async fn get_news_feed(force_refresh: bool) -> Result<launcher::NewsFeedResponse, String> {
+    run_blocking(move || launcher::get_news_feed(force_refresh)).await
 }
 
 #[tauri::command]
-fn get_install_diagnostics(build_id: String) -> Result<launcher::InstallDiagnostics, String> {
-    launcher::get_install_diagnostics(&build_id).map_err(|error| format!("{error:#}"))
+async fn get_install_diagnostics(build_id: String) -> Result<launcher::InstallDiagnostics, String> {
+    run_blocking(move || launcher::get_install_diagnostics(&build_id)).await
 }
 
 #[tauri::command]
-fn open_launcher_target(target: String, build_id: Option<String>) -> Result<(), String> {
-    launcher::open_launcher_target(&target, build_id.as_deref())
-        .map_err(|error| format!("{error:#}"))
+async fn open_launcher_target(target: String, build_id: Option<String>) -> Result<(), String> {
+    run_blocking(move || launcher::open_launcher_target(&target, build_id.as_deref())).await
 }
 
 #[tauri::command]
-fn open_https_url(url: String) -> Result<(), String> {
-    launcher::open_https_url(&url).map_err(|error| format!("{error:#}"))
+async fn open_https_url(url: String) -> Result<(), String> {
+    run_blocking(move || launcher::open_https_url(&url)).await
 }
 
 #[tauri::command]
@@ -131,32 +144,29 @@ fn get_launcher_status(state: State<'_, LauncherState>) -> bool {
 }
 
 #[tauri::command]
-fn get_discord_auth_status() -> Result<discord_auth::DiscordAuthStatus, String> {
-    discord_auth::get_discord_auth_status().map_err(|error| format!("{error:#}"))
+async fn get_discord_auth_status() -> Result<discord_auth::DiscordAuthStatus, String> {
+    run_blocking(discord_auth::get_discord_auth_status).await
 }
 
 #[tauri::command]
 async fn start_discord_login() -> Result<discord_auth::DiscordAuthStatus, String> {
-    tauri::async_runtime::spawn_blocking(discord_auth::start_discord_login)
-        .await
-        .map_err(|error| format!("Discord login task failed: {error}"))?
-        .map_err(|error| format!("{error:#}"))
+    run_blocking(discord_auth::start_discord_login).await
 }
 
 #[tauri::command]
-fn logout_discord() -> Result<discord_auth::DiscordAuthStatus, String> {
-    discord_auth::logout_discord().map_err(|error| format!("{error:#}"))
+async fn logout_discord() -> Result<discord_auth::DiscordAuthStatus, String> {
+    run_blocking(discord_auth::logout_discord).await
 }
 
 #[tauri::command]
-fn start_game(
+async fn start_game(
     app: AppHandle,
     state: State<'_, LauncherState>,
     username: String,
     build_id: String,
 ) -> Result<(), String> {
     let username = if discord_auth::discord_configured() {
-        discord_auth::require_discord_minecraft_username().map_err(|error| format!("{error:#}"))?
+        run_blocking(discord_auth::require_discord_minecraft_username).await?
     } else {
         let username = username.trim().to_string();
         if !launcher::valid_username(&username) {

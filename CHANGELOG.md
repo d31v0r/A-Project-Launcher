@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.5.24
+
+- UI: IPC с сетью/диском уведён с main thread (`async` + `spawn_blocking`) — окно больше не «Не отвечает» при фокусе/перетаскивании.
+- Discord: refresh сессии на focus с debounce 15 с.
+
 ## 0.5.23
 
 - UI: заголовки «A-Project» на Golos Text — `j` читается как `j`, не как `i`.

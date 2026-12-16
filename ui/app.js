@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.22",
+  launcher_version: "0.5.24",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
   discord_invite_url: "https://discord.gg/89zsuepPN",
   developer_url: "https://codexdev.ru"
@@ -658,7 +658,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.22"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.24"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -825,15 +825,27 @@ async function refreshDiscordAuth(options = {}) {
 }
 
 function startDiscordSessionWatch() {
+  let lastFocusRefreshAt = 0;
+  let focusRefreshTimer = null;
   const tick = () => {
     if (!discordStatus.configured || !discordStatus.logged_in || discordLoginPending || busy) return;
     void refreshDiscordAuth({ notifyRevoked: true }).catch(() => undefined);
   };
+  const scheduleFocusTick = () => {
+    const now = Date.now();
+    if (now - lastFocusRefreshAt < 15000) return;
+    if (focusRefreshTimer) return;
+    focusRefreshTimer = setTimeout(() => {
+      focusRefreshTimer = null;
+      lastFocusRefreshAt = Date.now();
+      tick();
+    }, 400);
+  };
   setInterval(tick, 30000);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") tick();
+    if (document.visibilityState === "visible") scheduleFocusTick();
   });
-  window.addEventListener("focus", tick);
+  window.addEventListener("focus", scheduleFocusTick);
 }
 
 async function startDiscordLogin() {

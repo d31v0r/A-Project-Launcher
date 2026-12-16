@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.22 in the shell and app fallbacks", () => {
+  it("shows version 0.5.24 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.22");
-    expect(appJsSource).toContain('launcher_version: "0.5.22"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.22"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.24");
+    expect(appJsSource).toContain('launcher_version: "0.5.24"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.24"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -101,6 +101,28 @@ describe("static UI contracts", () => {
     expect(mainRs).toContain("fn handle_window_close");
     expect(mainRs).toContain("handle_window_close,");
     expect(mainRs).toContain("apply_close_request_action");
+  });
+
+  it("keeps network IPC off the UI thread via async spawn_blocking", () => {
+    const offMain = [
+      "get_discord_auth_status",
+      "logout_discord",
+      "load_build_catalog",
+      "get_news_feed",
+      "load_settings",
+      "save_game_settings",
+      "select_build",
+      "start_game"
+    ];
+    for (const name of offMain) {
+      expect(mainRs).toMatch(new RegExp(`async fn ${name}\\b`));
+    }
+    expect(mainRs).toContain("async fn run_blocking");
+    expect(mainRs).toContain("spawn_blocking(work)");
+    expect(mainRs).toContain("run_blocking(discord_auth::get_discord_auth_status)");
+    expect(mainRs).toContain("run_blocking(move || launcher::get_build_catalog");
+    expect(appJsSource).toContain("scheduleFocusTick");
+    expect(appJsSource).toMatch(/15000/);
   });
 
   it("tray toggles must persist without Save button", () => {
