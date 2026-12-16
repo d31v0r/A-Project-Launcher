@@ -132,20 +132,22 @@ describe("static UI contracts", () => {
     expect(stylesCss).toMatch(/scrollbar-width:\s*none/);
   });
 
-  it("keeps Unbounded descenders visible on display titles", () => {
+  it("keeps Project titles on Golos with room for j descenders", () => {
     const authTitle = stylesCss.slice(
       stylesCss.indexOf(".auth-gate-title"),
       stylesCss.indexOf(".auth-gate-copy")
     );
-    expect(authTitle).toMatch(/line-height:\s*1\.25/);
+    expect(authTitle).toMatch(/font-family:\s*var\(--font-ui\)/);
+    expect(authTitle).toMatch(/line-height:\s*1\.4/);
     expect(authTitle).toMatch(/overflow:\s*visible/);
-    expect(authTitle).toMatch(/padding-block:/);
+    expect(authTitle).toMatch(/flex-shrink:\s*0/);
 
     const buildTitle = stylesCss.slice(
       stylesCss.indexOf("\nh1 {"),
       stylesCss.indexOf(".build-description")
     );
-    expect(buildTitle).toMatch(/line-height:\s*1\.25/);
+    expect(buildTitle).toMatch(/font-family:\s*var\(--font-ui\)/);
+    expect(buildTitle).toMatch(/line-height:\s*1\.4/);
     expect(buildTitle).toMatch(/overflow:\s*visible/);
 
     const titlebarTitle = stylesCss.slice(

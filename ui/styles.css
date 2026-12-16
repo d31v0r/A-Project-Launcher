@@ -432,14 +432,14 @@ details[open] > summary::before {
 h1 {
   max-width: 520px;
   margin: 0;
-  padding-block: .08em;
+  padding: .12em 0 .22em;
   overflow: visible;
   color: #f2f3ec;
-  font-family: var(--font-display);
+  font-family: var(--font-ui);
   font-size: clamp(32px, 4.2vw, 44px);
   font-weight: 700;
-  letter-spacing: -.04em;
-  line-height: 1.25;
+  letter-spacing: -.02em;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .build-description { max-width: 430px; min-height: 16px; margin: 12px 0 21px; color: #a5aea2; font-size: 12px; font-weight: 400; line-height: 1.5; }
@@ -461,6 +461,7 @@ h1 {
   flex-direction: column;
   align-items: center;
   gap: 14px;
+  overflow: visible;
   text-align: center;
 }
 .auth-gate-mark {
@@ -468,17 +469,19 @@ h1 {
   height: 72px;
   border-radius: 18px;
   object-fit: cover;
+  flex-shrink: 0;
 }
 .auth-gate-title {
   margin: 0;
-  padding-block: .08em;
+  padding: .12em 0 .22em;
   overflow: visible;
   color: #f4f5ef;
-  font-family: var(--font-display);
+  font-family: var(--font-ui);
   font-size: 28px;
   font-weight: 700;
   letter-spacing: .02em;
-  line-height: 1.25;
+  line-height: 1.4;
+  flex-shrink: 0;
 }
 .auth-gate-copy {
   margin: 0;
