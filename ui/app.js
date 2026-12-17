@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.25",
+  launcher_version: "0.5.26",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
   discord_invite_url: "https://discord.gg/89zsuepPN",
   developer_url: "https://codexdev.ru"
@@ -659,7 +659,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.25"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.26"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -919,6 +919,9 @@ async function startGame() {
     $("error-detail-text").textContent = "";
     $("progress-track").hidden = false;
     $("progress-fill").style.width = "1%";
+    $("progress-message").textContent = "Обновляем сборку…";
+    addLog(`Обновляем каталог перед запуском ${selectedBuildId}.`);
+    await loadBuildCatalog(false, true);
     $("progress-message").textContent = "Подготовка Minecraft…";
     addLog(`Запуск сборки ${selectedBuildId} под ником ${username}.`);
     await invoke("start_game", { username, buildId: selectedBuildId });
@@ -1204,11 +1207,9 @@ async function init() {
     },
     loadCatalog: async () => {
       try {
-        await loadBuildCatalog(false);
-        void loadNews(false);
-        void loadBuildCatalog(false, true).catch((error) => {
-          addLog(`Фоновое обновление каталога не удалось. ${error}`, "error");
-        });
+        const remoteOk = await loadBuildCatalog(false, true);
+        if (!remoteOk) await loadBuildCatalog(false);
+        void loadNews(true, false);
       } catch (error) {
         addLog(`Ошибка инициализации. ${error}`, "error");
       }

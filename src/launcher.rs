@@ -953,7 +953,22 @@ pub fn run_launch_pipeline(
     let paths = app_paths()?;
     fs::create_dir_all(&paths.root).context("Не удалось создать папку лаунчера")?;
     let mut config = load_or_create_config(&paths.config)?;
-    let (catalog, _) = load_catalog(&paths, &config, true)?;
+    emit_progress(
+        &app,
+        "catalog",
+        "Обновляем каталог и манифест сборки…",
+        1,
+        "running",
+    );
+    clear_manifest_caches(&paths);
+    let (catalog, catalog_source) = match load_catalog(&paths, &config, false) {
+        Ok(remote) => remote,
+        Err(remote_error) => load_catalog(&paths, &config, true).map_err(|cache_error| {
+            remote_error.context(format!(
+                "Не удалось обновить каталог сборок перед запуском; локальный кэш тоже недоступен: {cache_error}"
+            ))
+        })?,
+    };
     let build_id = if requested_build_id.trim().is_empty() {
         config.selected_build_id.clone()
     } else {
@@ -970,6 +985,16 @@ pub fn run_launch_pipeline(
     if config.selected_build_id != build_id {
         config.selected_build_id = build_id.clone();
         write_json_atomic(&paths.config, &config)?;
+    }
+
+    if catalog_source.starts_with("Локальный") {
+        emit_progress(
+            &app,
+            "catalog",
+            "Каталог из локального кэша — онлайн-обновление не удалось",
+            2,
+            "running",
+        );
     }
 
     let manifest = load_build_manifest(&paths, &config, &build_entry)?;

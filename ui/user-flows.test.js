@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.25 in the shell and app fallbacks", () => {
+  it("shows version 0.5.26 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.25");
-    expect(appJsSource).toContain('launcher_version: "0.5.25"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.25"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.26");
+    expect(appJsSource).toContain('launcher_version: "0.5.26"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.26"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -192,9 +192,11 @@ describe("static UI contracts", () => {
     }
   });
 
-  it("boots with silent update check and background catalog refresh", () => {
+  it("boots with silent update check and forced catalog refresh", () => {
     expect(appJsSource).toContain("checkLauncherUpdate(true)");
     expect(appJsSource).toContain("loadBuildCatalog(false, true)");
+    expect(appJsSource).toContain("loadNews(true, false)");
+    expect(appJsSource).toContain("Обновляем каталог перед запуском");
   });
 
   it("wires window minimize maximize and titlebar dblclick", () => {
@@ -538,7 +540,7 @@ describe("news column", () => {
   });
 
   it("loads news with the catalog and forces refresh from both buttons", () => {
-    expect(appJsSource).toContain("void loadNews(false)");
+    expect(appJsSource).toContain("void loadNews(true, false)");
     expect(appJsSource).not.toContain("Promise.all([loadBuildCatalog(false), loadNews(false)]");
     expect(appJsSource).toContain('invoke("get_news_feed"');
     expect(appJsSource).toContain(NEWS_EMPTY_TEXT);
