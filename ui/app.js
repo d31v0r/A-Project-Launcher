@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.26",
+  launcher_version: "0.5.27",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
   discord_invite_url: "https://discord.gg/89zsuepPN",
   developer_url: "https://codexdev.ru"
@@ -335,6 +335,7 @@ function setBusy(value) {
   $("save-settings").disabled = value;
   $("check-updates").disabled = value;
   $("install-update").disabled = value || !updateAvailable;
+  $("update-modal-install").disabled = value || !updateAvailable;
   $("play-button-label").textContent = value ? "Подготовка…" : "Играть";
 }
 
@@ -659,7 +660,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.26"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.27"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -1021,12 +1022,25 @@ function handleProgress(payload) {
   }
 }
 
+function hideUpdateModal() {
+  $("update-modal").hidden = true;
+}
+
+function showUpdateModal(version, notes) {
+  $("update-modal-title").textContent = `Вышла версия ${version}`;
+  $("update-modal-notes").textContent = notes
+    || "Можно обновить сейчас или позже в настройках.";
+  $("update-modal").hidden = false;
+  $("update-modal-install").focus();
+}
+
 async function checkLauncherUpdate(silent = false) {
   const button = $("check-updates");
   updateAvailable = false;
   button.disabled = true;
   button.textContent = "Проверка…";
   $("update-box").hidden = true;
+  hideUpdateModal();
   $("updater-status").textContent = "Проверяем наличие новой версии…";
 
   try {
@@ -1049,6 +1063,7 @@ async function checkLauncherUpdate(silent = false) {
     $("update-notes").textContent = response.update.notes || "";
     $("update-box").hidden = false;
     $("updater-status").textContent = `Текущая версия ${response.update.current_version || ""}`.trim();
+    showUpdateModal(response.update.version, response.update.notes || "");
     if (!silent) showToast(`Доступна версия ${response.update.version}`);
     addLog(`Доступно обновление лаунчера ${response.update.version}.`);
   } catch (error) {
@@ -1321,6 +1336,15 @@ async function init() {
   $("save-settings").addEventListener("click", saveSettings);
   $("check-updates").addEventListener("click", () => checkLauncherUpdate(false));
   $("install-update").addEventListener("click", installLauncherUpdate);
+  $("update-modal-later").addEventListener("click", hideUpdateModal);
+  $("update-modal-dismiss").addEventListener("click", hideUpdateModal);
+  $("update-modal-install").addEventListener("click", () => {
+    hideUpdateModal();
+    void installLauncherUpdate();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("update-modal").hidden) hideUpdateModal();
+  });
   $("close-to-tray").addEventListener("change", () => {
     void persistTraySettingsFromToggle();
   });
