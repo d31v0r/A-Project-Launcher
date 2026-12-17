@@ -12,7 +12,7 @@ use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::thread;
@@ -48,6 +48,7 @@ const DISTRIBUTION_PUBLIC_KEY_HEX: &str = env!("APROJECT_DISTRIBUTION_PUBLIC_KEY
 const DEFAULT_UPDATER_ENDPOINT: &str = env!("TAURI_UPDATER_ENDPOINT");
 const MAX_CATALOG_BUILDS: usize = 100;
 const MAX_MANIFEST_FILES: usize = 2_000;
+const MAX_MANIFEST_SERVERS: usize = crate::servers_dat::MAX_MANIFEST_SERVERS;
 const MAX_NEWS_ITEMS: usize = 50;
 const MAX_NEWS_ID_CHARS: usize = 64;
 const MAX_NEWS_TITLE_CHARS: usize = 160;
@@ -57,6 +58,7 @@ const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 const SYNC_DOWNLOAD_WORKERS: usize = 6;
 const SHA256_READ_BUFFER: usize = 256 * 1024;
+static PROGRESS_HIGH_WATER: AtomicU8 = AtomicU8::new(0);
 const ADOPTIUM_JRE_URL_TEMPLATE: &str = "https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +299,8 @@ struct BuildManifest {
     loader: LoaderManifest,
     java_major: u8,
     files: Vec<ManagedFile>,
+    #[serde(default)]
+    servers: Vec<crate::servers_dat::ManifestServer>,
 }
 
 impl Default for BuildManifest {
@@ -310,6 +314,7 @@ impl Default for BuildManifest {
             loader: LoaderManifest::default(),
             java_major: 0,
             files: Vec::new(),
+            servers: Vec::new(),
         }
     }
 }
@@ -939,6 +944,7 @@ pub fn run_launch_pipeline(
     app: AppHandle,
     busy: Arc<AtomicBool>,
 ) -> Result<()> {
+    reset_progress_high_water();
     let username = username.trim().to_string();
     if !valid_username(&username) {
         bail!("Ник должен содержать от 3 до 16 символов: латиница, цифры и _.");
@@ -1091,6 +1097,8 @@ pub fn run_launch_pipeline(
         "running",
     );
     sync_manifest_files(&manifest.files, &instance, &app)?;
+    crate::servers_dat::apply_manifest_servers(&instance.game, &manifest.servers)
+        .context("Не удалось записать список серверов сборки")?;
 
     emit_progress(&app, "launch", "Подготавливаем запуск игры…", 96, "running");
     let mut launch = launcher
@@ -1684,6 +1692,10 @@ fn validate_build_manifest(entry: &BuildEntry, manifest: &BuildManifest) -> Resu
             bail!("В манифесте повторяется путь {}.", file.path);
         }
     }
+    if manifest.servers.len() > MAX_MANIFEST_SERVERS {
+        bail!("В манифесте слишком много серверов (максимум {MAX_MANIFEST_SERVERS}).");
+    }
+    crate::servers_dat::validate_manifest_servers(&manifest.servers)?;
     Ok(())
 }
 
@@ -2638,11 +2650,41 @@ pub fn report_error(app: &AppHandle, message: &str) {
     emit_progress(app, "error", summary, 0, "error");
 }
 
+fn reset_progress_high_water() {
+    PROGRESS_HIGH_WATER.store(0, Ordering::SeqCst);
+}
+
+fn clamp_progress_percent(percent: u8, status: &str) -> u8 {
+    let percent = percent.min(100);
+    if status == "running" || status == "success" {
+        loop {
+            let previous = PROGRESS_HIGH_WATER.load(Ordering::SeqCst);
+            let next = percent.max(previous);
+            if PROGRESS_HIGH_WATER
+                .compare_exchange(previous, next, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return next;
+            }
+        }
+    }
+    if status == "error" || status == "info" {
+        reset_progress_high_water();
+    }
+    percent
+}
+
 fn emit_progress(app: &AppHandle, stage: &str, message: &str, percent: u8, status: &str) {
+    let percent = if stage == "game-exited" {
+        reset_progress_high_water();
+        percent.min(100)
+    } else {
+        clamp_progress_percent(percent, status)
+    };
     let payload = ProgressPayload {
         stage: stage.to_string(),
         message: message.to_string(),
-        percent: percent.min(100),
+        percent,
         status: status.to_string(),
     };
     let _ = app.emit("launcher-progress", payload);
@@ -3688,6 +3730,17 @@ mod tests {
         assert_eq!(super::map_download_percent(0, 64, 70), 64);
         assert_eq!(super::map_download_percent(100, 64, 70), 70);
         assert_eq!(super::map_download_percent(50, 6, 10), 8);
+    }
+
+    #[test]
+    fn progress_high_water_never_moves_backward_while_running() {
+        super::reset_progress_high_water();
+        assert_eq!(super::clamp_progress_percent(40, "running"), 40);
+        assert_eq!(super::clamp_progress_percent(55, "running"), 55);
+        assert_eq!(super::clamp_progress_percent(42, "running"), 55);
+        assert_eq!(super::clamp_progress_percent(90, "success"), 90);
+        assert_eq!(super::clamp_progress_percent(10, "error"), 10);
+        assert_eq!(super::clamp_progress_percent(5, "running"), 5);
     }
 
     #[test]

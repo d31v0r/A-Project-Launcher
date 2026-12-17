@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.24 in the shell and app fallbacks", () => {
+  it("shows version 0.5.25 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.24");
-    expect(appJsSource).toContain('launcher_version: "0.5.24"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.24"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.25");
+    expect(appJsSource).toContain('launcher_version: "0.5.25"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.25"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -101,6 +101,12 @@ describe("static UI contracts", () => {
     expect(mainRs).toContain("fn handle_window_close");
     expect(mainRs).toContain("handle_window_close,");
     expect(mainRs).toContain("apply_close_request_action");
+  });
+
+  it("clamps launch progress so the bar never moves backward", () => {
+    expect(appJsSource).toContain("function nextMonotonicProgress");
+    expect(appJsSource).toContain("progressHighWater = 0");
+    expect(appJsSource).toContain("nextMonotonicProgress(");
   });
 
   it("keeps network IPC off the UI thread via async spawn_blocking", () => {

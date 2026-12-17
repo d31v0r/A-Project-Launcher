@@ -3,6 +3,7 @@
 mod discord_auth;
 mod discord_presence;
 mod launcher;
+mod servers_dat;
 
 use serde::Serialize;
 use std::sync::{

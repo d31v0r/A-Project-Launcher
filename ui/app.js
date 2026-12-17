@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.24",
+  launcher_version: "0.5.25",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
   discord_invite_url: "https://discord.gg/89zsuepPN",
   developer_url: "https://codexdev.ru"
@@ -259,6 +259,7 @@ let catalogSource = "";
 let newsItems = [];
 let newsSource = "";
 let busy = false;
+let progressHighWater = 0;
 let updateAvailable = false;
 let downloadedUpdateBytes = 0;
 let toastTimer;
@@ -658,7 +659,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.24"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.25"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -912,6 +913,7 @@ async function startGame() {
 
   try {
     setBusy(true);
+    progressHighWater = 0;
     $("error-box").hidden = true;
     $("error-message").textContent = "";
     $("error-detail-text").textContent = "";
@@ -923,6 +925,7 @@ async function startGame() {
     localStorage.setItem("a-project-username", username);
   } catch (error) {
     setBusy(false);
+    progressHighWater = 0;
     $("error-message").textContent = String(error);
     const errorBox = $("error-box");
     errorBox.hidden = false;
@@ -947,18 +950,40 @@ function formatProgressMessage(message, percent) {
   return `${text} · ${clamped}%`;
 }
 
+function nextMonotonicProgress(highWater, percent, status, stage) {
+  if (stage === "game-exited" || status === "error") {
+    return { shown: stage === "game-exited" ? 0 : Math.max(0, Math.min(100, Number(percent) || 0)), highWater: 0 };
+  }
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (status === "running" || status === "success") {
+    const shown = Math.max(Number(highWater) || 0, clamped);
+    return { shown, highWater: shown };
+  }
+  return { shown: clamped, highWater: Number(highWater) || 0 };
+}
+
 function handleProgress(payload) {
+  let displayPercent = payload.percent;
   if (typeof payload.percent === "number") {
+    const next = nextMonotonicProgress(
+      progressHighWater,
+      payload.percent,
+      payload.status,
+      payload.stage
+    );
+    progressHighWater = next.highWater;
+    displayPercent = next.shown;
     $("progress-track").hidden = false;
-    $("progress-fill").style.width = `${Math.max(0, Math.min(100, payload.percent))}%`;
+    $("progress-fill").style.width = `${displayPercent}%`;
   }
   $("progress-message").textContent = formatProgressMessage(
     payload.message || "",
-    payload.percent
+    displayPercent
   );
 
   if (payload.stage === "game-exited") {
     setBusy(false);
+    progressHighWater = 0;
     $("play-button-label").textContent = "Играть";
     $("progress-message").textContent = payload.message || "Игровая сессия завершена";
     $("progress-fill").style.width = "0%";
@@ -972,6 +997,7 @@ function handleProgress(payload) {
   }
 
   if (payload.status === "error") {
+    progressHighWater = 0;
     setBusy(false);
     $("error-message").textContent = payload.message || "Не удалось запустить Minecraft.";
     const errorBox = $("error-box");

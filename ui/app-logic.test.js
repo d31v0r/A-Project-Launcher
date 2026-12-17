@@ -39,6 +39,7 @@ import {
   newsFeedView,
   maximizeButtonTitle,
   formatProgressMessage,
+  nextMonotonicProgress,
   MEMORY_PERSIST_DEBOUNCE_MS,
   memoryChangeMustPersistImmediately,
   memoryGbToMb,
@@ -188,6 +189,20 @@ describe("memory and resolution", () => {
     expect(MEMORY_PERSIST_DEBOUNCE_MS).toBe(400);
     expect(formatProgressMessage("Скачиваем Java", 42)).toBe("Скачиваем Java · 42%");
     expect(formatProgressMessage("Уже 10%", 10)).toBe("Уже 10%");
+  });
+
+  it("keeps launch progress monotonic", () => {
+    const first = nextMonotonicProgress(0, 40, "running", "sync");
+    expect(first.shown).toBe(40);
+    const back = nextMonotonicProgress(first.highWater, 28, "running", "sync");
+    expect(back.shown).toBe(40);
+    const forward = nextMonotonicProgress(back.highWater, 81, "running", "sync");
+    expect(forward.shown).toBe(81);
+    const done = nextMonotonicProgress(forward.highWater, 100, "success", "launched");
+    expect(done.shown).toBe(100);
+    const exited = nextMonotonicProgress(done.highWater, 100, "info", "game-exited");
+    expect(exited.shown).toBe(0);
+    expect(exited.highWater).toBe(0);
   });
 
   it("validates custom resolution bounds", () => {

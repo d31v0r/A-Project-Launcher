@@ -2,7 +2,7 @@
 
 Windows x64 Minecraft launcher for the A-Project network. Built with **Rust** and **Tauri 2**. UI stays minimal on purpose.
 
-**Current version:** `0.5.24`  
+**Current version:** `0.5.25`  
 **License:** [MIT](LICENSE)  
 **Homepage:** [codexdev.ru](https://codexdev.ru)  
 **Related repos:** [A-Project-Distribution](https://github.com/d31v0r/A-Project-Distribution) · [A-Project-Admin](https://github.com/d31v0r/A-Project-Admin)
@@ -159,6 +159,9 @@ IDs: unique, ASCII letters/digits/`_`/`-`, max 48 characters.
   "minecraft_version": "1.20.1",
   "loader": { "type": "forge", "version": "47.4.29" },
   "java_major": 17,
+  "servers": [
+    { "name": "A-Project", "address": "play.example.com", "port": 25565 }
+  ],
   "files": [
     {
       "path": "mods/example-mod.jar",
@@ -169,6 +172,7 @@ IDs: unique, ASCII letters/digits/`_`/`-`, max 48 characters.
 }
 ```
 
+Optional `servers` (max 16) are merged into the instance `servers.dat` by name on each launch sync; user-added servers are kept.  
 Allowed managed roots: `mods/`, `config/`, `resourcepacks/`, `shaderpacks/`, `defaultconfigs/`, `scripts/`.  
 `mods/` entries must be `.jar`. Paths cannot be absolute or contain `..`, drive letters, or backslashes. URLs must be HTTPS.
 
@@ -238,7 +242,7 @@ Release checklist:
 
 1. Bump the same SemVer in `Cargo.toml` and `tauri.conf.json`.
 2. Update `CHANGELOG.md`.
-3. Commit, push, tag (`v0.5.24`), push the tag.
+3. Commit, push, tag (`v0.5.25`), push the tag.
 4. Confirm the Release has NSIS + `.sig` + `latest.json`.
 5. In an already-signed install: **Settings → Check for updates**.
 

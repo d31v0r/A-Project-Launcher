@@ -1,7 +1,7 @@
 [package]
 name = "a-project-launcher"
 default-run = "a-project-launcher"
-version = "0.5.24"
+version = "0.5.25"
 edition = "2021"
 rust-version = "1.94"
 description = "A-Project Minecraft launcher"
@@ -43,3 +43,4 @@ url = "2"
 walkdir = "2.5"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 discord-presence = "3.2"
+fastnbt = "2"

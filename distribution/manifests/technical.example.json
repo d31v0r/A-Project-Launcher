@@ -9,5 +9,12 @@
     "version": "47.4.29"
   },
   "java_major": 17,
+  "servers": [
+    {
+      "name": "A-Project Tech",
+      "address": "tech.example.com",
+      "port": 25566
+    }
+  ],
   "files": []
 }

@@ -120,6 +120,18 @@ export function catalogRefreshErrorToast(detail) {
   return `Не удалось обновить список: ${String(detail || "неизвестная ошибка")}`;
 }
 
+export function nextMonotonicProgress(highWater, percent, status, stage) {
+  if (stage === "game-exited" || status === "error") {
+    return { shown: stage === "game-exited" ? 0 : Math.max(0, Math.min(100, Number(percent) || 0)), highWater: 0 };
+  }
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (status === "running" || status === "success") {
+    const shown = Math.max(Number(highWater) || 0, clamped);
+    return { shown, highWater: shown };
+  }
+  return { shown: clamped, highWater: Number(highWater) || 0 };
+}
+
 export function formatProgressMessage(message, percent) {
   const text = String(message || "").trim();
   if (!Number.isFinite(percent)) {
