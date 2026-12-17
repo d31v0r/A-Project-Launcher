@@ -51,7 +51,13 @@ export const SETTINGS_CONTROL_IDS = [
   "hide-on-game-launch",
   "save-settings",
   "check-updates",
-  "install-update"
+  "install-update",
+  "update-modal",
+  "update-modal-title",
+  "update-modal-notes",
+  "update-modal-later",
+  "update-modal-install",
+  "update-modal-dismiss"
 ];
 export const PLAY_CONTROL_IDS = [
   "play-button",
@@ -561,6 +567,15 @@ export const REQUIRED_EVENT_BINDINGS = [
     needle: '$("install-update").addEventListener("click"',
     mustContain: "installLauncherUpdate"
   },
+  {
+    needle: '$("update-modal-later").addEventListener("click"',
+    mustContain: "hideUpdateModal"
+  },
+  {
+    needle: '$("update-modal-install").addEventListener("click"',
+    mustContain: "installLauncherUpdate"
+  },
+
   {
     needle: "discordLoginButton.addEventListener(\"click\"",
     mustContain: "startDiscordLogin"

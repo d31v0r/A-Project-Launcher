@@ -54,7 +54,7 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-meta">
         <button class="sidebar-link" id="developer-link" type="button" title="Сайт разработчика">Разработчик</button>
-        <span class="launcher-version" id="launcher-version">v0.5.26</span>
+        <span class="launcher-version" id="launcher-version">v0.5.27</span>
       </div>
     </aside>
 
@@ -247,5 +247,17 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="update-modal" id="update-modal" hidden>
+    <div class="update-modal-backdrop" id="update-modal-dismiss"></div>
+    <div class="update-modal-card" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+      <strong id="update-modal-title">Вышла новая версия</strong>
+      <p id="update-modal-notes">Можно обновить сейчас или позже в настройках.</p>
+      <div class="update-modal-actions">
+        <button class="secondary-button" id="update-modal-later" type="button">Позже</button>
+        <button class="play-button" id="update-modal-install" type="button">Обновить</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.26 in the shell and app fallbacks", () => {
+  it("shows version 0.5.27 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.26");
-    expect(appJsSource).toContain('launcher_version: "0.5.26"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.26"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.27");
+    expect(appJsSource).toContain('launcher_version: "0.5.27"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.27"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -197,6 +197,8 @@ describe("static UI contracts", () => {
     expect(appJsSource).toContain("loadBuildCatalog(false, true)");
     expect(appJsSource).toContain("loadNews(true, false)");
     expect(appJsSource).toContain("Обновляем каталог перед запуском");
+    expect(appJsSource).toContain("showUpdateModal(");
+    expect(indexHtml).toContain('id="update-modal"');
   });
 
   it("wires window minimize maximize and titlebar dblclick", () => {
