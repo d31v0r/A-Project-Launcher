@@ -33,7 +33,7 @@
       <div class="auth-gate-panel">
         <img class="auth-gate-mark" src="project-icon.png" alt="">
         <h1 class="auth-gate-title">A-Project</h1>
-        <p class="auth-gate-copy" id="auth-gate-hint">Войди через Discord, чтобы открыть лаунчер.</p>
+        <p class="auth-gate-copy" id="auth-gate-hint">Войдите через Discord, чтобы открыть лаунчер.</p>
         <button class="play-button auth-gate-button" id="discord-login" type="button">
           <span id="discord-login-label">Войти</span>
         </button>
@@ -54,7 +54,7 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-meta">
         <button class="sidebar-link" id="developer-link" type="button" title="Сайт разработчика">Разработчик</button>
-        <span class="launcher-version" id="launcher-version">v0.5.28</span>
+        <span class="launcher-version" id="launcher-version">v0.5.29</span>
       </div>
     </aside>
 
@@ -63,10 +63,6 @@
         <div class="topbar-context" id="topbar-context" data-tauri-drag-region>A-Project</div>
         <div class="topbar-actions">
           <span class="preview-indicator" id="preview-indicator" hidden>Предпросмотр</span>
-          <button class="quiet-button" id="refresh-builds" type="button">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.4 8A6.6 6.6 0 0 0 4.7 5.8L3.5 7"/><path d="M3.5 3.8V7h3.2M3.6 12a6.6 6.6 0 0 0 11.7 2.2l1.2-1.2"/><path d="M16.5 16.2V13h-3.2"/></svg>
-            <span>Обновить сборки</span>
-          </button>
         </div>
       </header>
 
@@ -130,7 +126,6 @@
             <aside class="news-column" aria-label="Новости">
               <div class="news-heading">
                 <h2>Новости</h2>
-                <button class="text-button" id="refresh-news" type="button">Обновить</button>
               </div>
               <p class="news-state" id="news-state" aria-live="polite">Загружаем новости…</p>
               <ul class="news-list" id="news-list" aria-label="Лента новостей"></ul>
@@ -220,17 +215,17 @@
             <section class="updater-section">
               <div class="updater-heading">
                 <div>
-                  <h2>Обновление лаунчера</h2>
-                  <p id="updater-status">Проверяем обновления при запуске лаунчера.</p>
+                  <h2>Обновление</h2>
+                  <p id="updater-status">При запуске проверяем, есть ли новая версия.</p>
                 </div>
                 <button class="secondary-button" id="check-updates" type="button">Проверить</button>
               </div>
               <div class="update-panel" id="update-box" hidden>
                 <div class="update-copy">
                   <strong id="update-title">Доступна новая версия</strong>
-                  <p id="update-notes"></p>
+                  <p id="update-notes">Рекомендуем обновить лаунчер.</p>
                 </div>
-                <button class="play-button install-update-button" id="install-update" type="button">Установить</button>
+                <button class="play-button install-update-button" id="install-update" type="button">Обновить</button>
               </div>
             </section>
 
@@ -251,7 +246,7 @@
     <div class="update-modal-backdrop" id="update-modal-dismiss"></div>
     <div class="update-modal-card" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
       <strong id="update-modal-title">Вышла новая версия</strong>
-      <p id="update-modal-notes">Можно обновить сейчас или позже в настройках.</p>
+      <p id="update-modal-notes">Рекомендуем обновить лаунчер.</p>
       <div class="update-modal-actions">
         <button class="secondary-button" id="update-modal-later" type="button">Позже</button>
         <button class="play-button" id="update-modal-install" type="button">Обновить</button>

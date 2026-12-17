@@ -6,8 +6,8 @@ function catalogErrorKeepsBuilds(buildsLength, forceRemote) {
   return buildsLength > 0 && forceRemote === true;
 }
 
-function catalogRefreshErrorToast(detail) {
-  return `Не удалось обновить список: ${String(detail || "неизвестная ошибка")}`;
+function catalogRefreshErrorToast(_detail) {
+  return "Не удалось обновить список сборок. Попробуйте позже.";
 }
 
 function validateStartGame({
@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.28",
+  launcher_version: "0.5.29",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
   discord_invite_url: "https://discord.gg/89zsuepPN",
   developer_url: "https://codexdev.ru"
@@ -307,7 +307,6 @@ function setPage(name) {
     }
   }
 
-  $("refresh-builds").hidden = name !== "play";
   $("topbar-context").textContent = name === "settings" ? "Настройки" : "A-Project";
   if (name !== "play") closeBuildDropdown();
 }
@@ -321,8 +320,6 @@ function setBusy(value) {
   discordLoginButton.disabled = value || discordLoginPending;
   discordLogoutButton.disabled = value;
   setBuildSelectDisabled(value || builds.length === 0);
-  $("refresh-builds").disabled = value;
-  $("refresh-news").disabled = value;
   memoryRange.disabled = value;
   memoryInput.disabled = value;
   $("custom-resolution").disabled = value;
@@ -424,9 +421,9 @@ function renderBuild(animateHero = false) {
   if (!build) {
     $("main-title").textContent = "Сборки недоступны";
     $("main-subtitle").textContent = "";
-    $("build-description").textContent = "Проверь подключение и обнови список сборок.";
+    $("build-description").textContent = "Проверьте подключение к интернету и перезапустите лаунчер.";
     playButton.disabled = true;
-    syncBuildSelectValue(builds.length === 0 ? "Сборки недоступны" : "Выбери сборку");
+    syncBuildSelectValue(builds.length === 0 ? "Сборки недоступны" : "Выберите сборку");
     return;
   }
 
@@ -461,18 +458,18 @@ function formatNewsDate(value) {
 function friendlyNewsError(error) {
   const text = String(error || "");
   if (/подпись|signature|недействительн/i.test(text)) {
-    return "Лента новостей повреждена или подписана другим ключом. Попробуй позже.";
+    return "Новости временно недоступны. Попробуйте позже.";
   }
   if (/публичн(ый|ого) ключ|APROJECT_DISTRIBUTION/i.test(text)) {
-    return "В этой сборке лаунчера не настроен ключ Distribution. Нужен подписанный релиз.";
+    return "Новости временно недоступны. Попробуйте позже.";
   }
   if (/404|Not Found|нет такого|локального кэша нет/i.test(text)) {
-    return "Лента новостей ещё не опубликована. Обнови позже.";
+    return "Новостей пока нет. Загляните позже.";
   }
   if (/timed out|timeout|connection|сети|resolve|DNS|подключен/i.test(text)) {
-    return "Нет связи с сервером новостей. Попробуй позже.";
+    return "Нет связи с сервером новостей. Попробуйте позже.";
   }
-  return "Не удалось загрузить новости. Попробуй обновить ленту.";
+  return "Не удалось загрузить новости. Попробуйте позже.";
 }
 
 function httpsNewsUrl(url) {
@@ -545,8 +542,6 @@ function showNewsError(message) {
 }
 
 async function loadNews(forceRefresh = false, announce = forceRefresh) {
-  const button = $("refresh-news");
-  button.disabled = true;
   if (newsItems.length === 0) {
     $("news-state").classList.remove("is-error");
     $("news-state").textContent = "Загружаем новости…";
@@ -567,18 +562,11 @@ async function loadNews(forceRefresh = false, announce = forceRefresh) {
       showToast(message, true);
     }
     addLog(`Новости: ${String(error)}`, "error");
-  } finally {
-    button.disabled = busy;
   }
 }
 
 async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) {
-  const button = $("refresh-builds");
-  const label = button.querySelector("span");
-  button.disabled = true;
-  button.classList.add("is-spinning");
   if (showMessage || builds.length === 0) {
-    label.textContent = "Загрузка…";
     buildSelectValue.textContent = "Загрузка сборок…";
   }
 
@@ -608,13 +596,9 @@ async function loadBuildCatalog(showMessage = false, forceRemote = showMessage) 
       setBuildSelectDisabled(true);
       renderBuild();
       addLog(`Не удалось загрузить каталог. ${detail}`, "error");
-      if (showMessage) showToast(detail, true);
+      if (showMessage) showToast(catalogRefreshErrorToast(detail), true);
     }
     return false;
-  } finally {
-    button.disabled = busy;
-    button.classList.remove("is-spinning");
-    label.textContent = "Обновить сборки";
   }
 }
 
@@ -659,7 +643,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.28"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.29"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -789,8 +773,8 @@ function applyDiscordStatus(status) {
   discordLoginButton.disabled = busy || discordLoginPending;
   discordLoginLabel.textContent = discordLoginButtonLabel(discordLoginPending);
   authGateHint.textContent = discordLoginPending
-    ? "Подтверди вход в Discord, затем разреши открыть A-Project Launcher."
-    : "Войди через Discord, чтобы открыть лаунчер.";
+    ? "Подтвердите вход в Discord, затем разрешите открыть A-Project Launcher."
+    : "Войдите через Discord, чтобы открыть лаунчер.";
 
   if (!loggedIn) return;
 
@@ -819,7 +803,7 @@ async function refreshDiscordAuth(options = {}) {
   const status = await invoke("get_discord_auth_status");
   applyDiscordStatus(status);
   if (notifyRevoked && wasLoggedIn && status?.configured && !status.logged_in) {
-    showToast("Доступ Discord отозван. Войди снова.", true);
+    showToast("Доступ Discord отозван. Войдите снова.", true);
   }
   return status;
 }
@@ -896,15 +880,15 @@ async function startGame() {
   });
   if (!gate.ok) {
     if (gate.reason === "discord-login-required") {
-      showToast("Сначала войди через Discord.", true);
+      showToast("Сначала войдите через Discord.", true);
       discordLoginButton.focus();
     } else if (gate.reason === "discord-nick-invalid") {
-      showToast("Ник из Discord не подходит для Minecraft. Выйди и войди снова.", true);
+      showToast("Ник из Discord не подходит для Minecraft. Выйдите и войдите снова.", true);
     } else if (gate.reason === "nick-invalid") {
       showToast("Ник должен содержать от 3 до 16 символов.", true);
       usernameInput.focus();
     } else if (gate.reason === "build-required") {
-      showToast("Сначала выбери сборку.", true);
+      showToast("Сначала выберите сборку.", true);
     }
     return;
   }
@@ -1024,10 +1008,9 @@ function hideUpdateModal() {
   $("update-modal").hidden = true;
 }
 
-function showUpdateModal(version, notes) {
-  $("update-modal-title").textContent = `Вышла версия ${version}`;
-  $("update-modal-notes").textContent = notes
-    || "Можно обновить сейчас или позже в настройках.";
+function showUpdateModal(_version, _notes) {
+  $("update-modal-title").textContent = "Вышла новая версия";
+  $("update-modal-notes").textContent = "Рекомендуем обновить лаунчер.";
   $("update-modal").hidden = false;
   $("update-modal-install").focus();
 }
@@ -1039,34 +1022,34 @@ async function checkLauncherUpdate(silent = false) {
   button.textContent = "Проверка…";
   $("update-box").hidden = true;
   hideUpdateModal();
-  $("updater-status").textContent = "Проверяем наличие новой версии…";
+  $("updater-status").textContent = "Проверяем обновления…";
 
   try {
     const response = await invoke("check_launcher_update");
     if (!response.configured) {
-      $("updater-status").textContent = "Автообновление не настроено в этой сборке.";
-      if (!silent) showToast("Автообновление недоступно в этой сборке.");
+      $("updater-status").textContent = "Обновление сейчас недоступно.";
+      if (!silent) showToast("Обновление сейчас недоступно.");
       return;
     }
     if (!response.update) {
-      $("updater-status").textContent = "Установлена последняя версия.";
-      if (!silent) showToast("Обновлений нет.");
+      $("updater-status").textContent = "У вас актуальная версия.";
+      if (!silent) showToast("У вас актуальная версия.");
       return;
     }
 
     updateAvailable = true;
     $("install-update").disabled = busy;
     downloadedUpdateBytes = 0;
-    $("update-title").textContent = `Доступна версия ${response.update.version}`;
-    $("update-notes").textContent = response.update.notes || "";
+    $("update-title").textContent = "Доступна новая версия";
+    $("update-notes").textContent = "Рекомендуем обновить лаунчер.";
     $("update-box").hidden = false;
-    $("updater-status").textContent = `Текущая версия ${response.update.current_version || ""}`.trim();
+    $("updater-status").textContent = "Можно обновить лаунчер.";
     showUpdateModal(response.update.version, response.update.notes || "");
-    if (!silent) showToast(`Доступна версия ${response.update.version}`);
+    if (!silent) showToast("Доступна новая версия лаунчера.");
     addLog(`Доступно обновление лаунчера ${response.update.version}.`);
   } catch (error) {
     $("updater-status").textContent = "Не удалось проверить обновления.";
-    if (!silent) showToast(String(error), true);
+    if (!silent) showToast("Не удалось проверить обновления. Попробуйте позже.", true);
     addLog(`Ошибка проверки обновлений. ${error}`, "error");
   } finally {
     button.disabled = busy;
@@ -1078,16 +1061,16 @@ async function installLauncherUpdate() {
   if (!updateAvailable) return;
   const button = $("install-update");
   button.disabled = true;
-  button.textContent = "Установка…";
+  button.textContent = "Обновление…";
   try {
     await invoke("install_launcher_update");
   } catch (error) {
     button.disabled = false;
-    button.textContent = "Установить";
+    button.textContent = "Обновить";
     const text = String(error);
     const hint = /different key|другой ключ|signature/i.test(text)
-      ? "Ключ обновления не совпадает. Установи новую версию вручную с GitHub Releases."
-      : text;
+      ? "Не удалось обновить автоматически. Скачайте новую версию с сайта."
+      : "Не удалось обновить. Попробуйте позже.";
     showToast(hint, true);
     addLog(`Не удалось установить обновление. ${error}`, "error");
   }
@@ -1191,7 +1174,7 @@ async function init() {
           downloadedUpdateBytes += Number(data.chunk_length || 0);
           if (data.content_length) {
             const percent = Math.min(100, Math.round(downloadedUpdateBytes / data.content_length * 100));
-            $("update-title").textContent = `Загрузка обновления… ${percent}%`;
+            $("update-title").textContent = `Обновляем… ${percent}%`;
           }
         })
       ]);
@@ -1264,13 +1247,6 @@ async function init() {
     void invoke("open_https_url", { url: developerUrl }).catch((error) => {
       showToast(String(error), true);
     });
-  });
-  $("refresh-builds").addEventListener("click", () => {
-    void loadBuildCatalog(true);
-    void loadNews(true, false);
-  });
-  $("refresh-news").addEventListener("click", () => {
-    void loadNews(true, true);
   });
   buildSelect.addEventListener("click", (event) => {
     event.stopPropagation();

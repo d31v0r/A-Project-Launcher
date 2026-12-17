@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.28 in the shell and app fallbacks", () => {
+  it("shows version 0.5.29 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.28");
-    expect(appJsSource).toContain('launcher_version: "0.5.28"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.28"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.29");
+    expect(appJsSource).toContain('launcher_version: "0.5.29"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.29"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -446,7 +446,7 @@ describe("play / discord / catalog user decisions", () => {
   });
 
   it("updater signature errors become manual install hint", () => {
-    expect(updaterInstallHint("different key used")).toContain("вручную");
+    expect(updaterInstallHint("different key used")).toContain("Скачайте");
   });
 
   it("resolves play username from Discord when configured", () => {
@@ -537,41 +537,25 @@ describe("news column", () => {
     expect(column.getAttribute("aria-label")).toBe("Новости");
     expect(document.getElementById("news-list")).not.toBeNull();
     expect(document.getElementById("news-state").textContent).toBe(NEWS_LOADING_TEXT);
-    expect(document.getElementById("refresh-news").textContent.trim()).toBe("Обновить");
+    expect(document.getElementById("refresh-news")).toBeNull();
+    expect(document.getElementById("refresh-builds")).toBeNull();
     expect(indexHtml).not.toMatch(/class="news-column"[^>]*aria-hidden/);
   });
 
-  it("loads news with the catalog and forces refresh from both buttons", () => {
+  it("loads news with the catalog automatically without refresh buttons", () => {
     expect(appJsSource).toContain("void loadNews(true, false)");
     expect(appJsSource).not.toContain("Promise.all([loadBuildCatalog(false), loadNews(false)]");
     expect(appJsSource).toContain('invoke("get_news_feed"');
     expect(appJsSource).toContain(NEWS_EMPTY_TEXT);
     expect(appJsSource).toContain(NEWS_LINK_LABEL);
     expect(appJsSource).not.toContain("window.open");
-    const catalogRefresh = appJsSource.slice(
-      appJsSource.indexOf('$("refresh-builds").addEventListener'),
-      appJsSource.indexOf('$("refresh-news").addEventListener')
-    );
-    expect(catalogRefresh).toContain("loadBuildCatalog(true)");
-    expect(catalogRefresh).toContain("loadNews(true, false)");
-    expect(appJsSource).toContain("loadNews(true, true)");
+    expect(appJsSource).not.toContain('$("refresh-builds").addEventListener');
+    expect(appJsSource).not.toContain('$("refresh-news").addEventListener');
     expect(loadNewsInvoke(true).args.forceRefresh).toBe(true);
     expect(loadNewsInvoke(false).args.forceRefresh).toBe(false);
   });
 
-  it("refresh-builds reloads news quietly and refresh-news announces", () => {
-    const buildsHandler = appJsSource.slice(
-      appJsSource.indexOf('$("refresh-builds").addEventListener'),
-      appJsSource.indexOf('$("refresh-news").addEventListener')
-    );
-    const newsHandler = appJsSource.slice(
-      appJsSource.indexOf('$("refresh-news").addEventListener'),
-      appJsSource.indexOf("buildSelect.addEventListener")
-    );
-    expect(buildsHandler).toContain("loadNews(true, false)");
-    expect(buildsHandler).not.toContain("loadNews(true, true)");
-    expect(newsHandler).toContain("loadNews(true, true)");
-    expect(newsHandler).not.toContain("loadNews(true, false)");
+  it("keeps optional news update toast helper for silent auto refresh", () => {
     expect(appJsSource).toContain(`if (announce) showToast("${NEWS_UPDATED_TOAST}")`);
   });
 
@@ -597,7 +581,7 @@ describe("news column", () => {
     expect(newsFeedView({ items: [], source: "", error: null }).message).toBe(NEWS_EMPTY_TEXT);
     const failed = newsFeedView({ items: [], source: "", error: "404 Not Found" });
     expect(failed.kind).toBe("error");
-    expect(failed.message).toContain("не опубликована");
+    expect(failed.message).toContain("Загляните позже");
     const kept = newsFeedView({
       items: [sample],
       source: "Локальный кэш · подпись проверена",
@@ -631,7 +615,7 @@ describe("news column", () => {
     const failed = paint({ items: [], source: "", error: "404 Not Found" });
     expect(failed.kind).toBe("error");
     expect(state.classList.contains("is-error")).toBe(true);
-    expect(state.textContent).toContain("не опубликована");
+    expect(state.textContent).toContain("Загляните позже");
     expect(list.querySelector(".news-item")).toBeNull();
 
     const ready = paint({ items: [sample], source: "Discord", error: null });
