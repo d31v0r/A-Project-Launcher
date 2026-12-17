@@ -62,8 +62,6 @@ export const SETTINGS_CONTROL_IDS = [
 export const PLAY_CONTROL_IDS = [
   "play-button",
   "build-select",
-  "refresh-builds",
-  "refresh-news",
   "username",
   "discord-login",
   "discord-logout"
@@ -83,8 +81,8 @@ export function discordLoginButtonLabel(pending) {
 
 export function authGateHintText(pending) {
   return pending
-    ? "Подтверди вход в Discord, затем разреши открыть A-Project Launcher."
-    : "Войди через Discord, чтобы открыть лаунчер.";
+    ? "Подтвердите вход в Discord, затем разрешите открыть A-Project Launcher."
+    : "Войдите через Discord, чтобы открыть лаунчер.";
 }
 
 export function closeWindowAction(closeToTrayEnabled) {
@@ -123,7 +121,7 @@ export function catalogErrorKeepsBuilds(buildsLength, forceRemote) {
 }
 
 export function catalogRefreshErrorToast(detail) {
-  return `Не удалось обновить список: ${String(detail || "неизвестная ошибка")}`;
+  return `Не удалось обновить список сборок. Попробуйте позже.`;
 }
 
 export function nextMonotonicProgress(highWater, percent, status, stage) {
@@ -255,13 +253,13 @@ export function validateStartGame({
 export function startGameFailureToast(reason) {
   switch (reason) {
     case "discord-login-required":
-      return "Сначала войди через Discord.";
+      return "Сначала войдите через Discord.";
     case "discord-nick-invalid":
-      return "Ник из Discord не подходит для Minecraft. Выйди и войди снова.";
+      return "Ник из Discord не подходит для Minecraft. Выйдите и войдите снова.";
     case "nick-invalid":
       return "Ник должен содержать от 3 до 16 символов.";
     case "build-required":
-      return "Сначала выбери сборку.";
+      return "Сначала выберите сборку.";
     case "busy":
       return null;
     default:
@@ -304,18 +302,18 @@ export function loadNewsInvoke(forceRefresh) {
 export function friendlyNewsError(error) {
   const text = String(error || "");
   if (/подпись|signature|недействительн/i.test(text)) {
-    return "Лента новостей повреждена или подписана другим ключом. Попробуй позже.";
+    return "Новости временно недоступны. Попробуйте позже.";
   }
   if (/публичн(ый|ого) ключ|APROJECT_DISTRIBUTION/i.test(text)) {
-    return "В этой сборке лаунчера не настроен ключ Distribution. Нужен подписанный релиз.";
+    return "Новости временно недоступны. Попробуйте позже.";
   }
   if (/404|Not Found|нет такого|локального кэша нет/i.test(text)) {
-    return "Лента новостей ещё не опубликована. Обнови позже.";
+    return "Новостей пока нет. Загляните позже.";
   }
   if (/timed out|timeout|connection|сети|resolve|DNS|подключен/i.test(text)) {
-    return "Нет связи с сервером новостей. Попробуй позже.";
+    return "Нет связи с сервером новостей. Попробуйте позже.";
   }
-  return "Не удалось загрузить новости. Попробуй обновить ленту.";
+  return "Не удалось загрузить новости. Попробуйте позже.";
 }
 
 export function httpsNewsUrl(url) {
@@ -447,27 +445,27 @@ export function formatBuildSubtitle(build) {
 export const FORBIDDEN_UNDEFINED_CALLS = ["setActivityOpen("];
 
 export function updaterNotConfiguredToast(silent) {
-  return silent ? null : "Автообновление недоступно в этой сборке.";
+  return silent ? null : "Обновление сейчас недоступно.";
 }
 
 export function updaterNoUpdateToast(silent) {
-  return silent ? null : "Обновлений нет.";
+  return silent ? null : "У вас актуальная версия.";
 }
 
 export function updaterAvailableToast(version) {
-  return `Доступна версия ${version}`;
+  return "Доступна новая версия лаунчера.";
 }
 
 export function updaterInstallHint(errorText) {
   const text = String(errorText || "");
   if (/different key|другой ключ|signature/i.test(text)) {
-    return "Ключ обновления не совпадает. Установи новую версию вручную с GitHub Releases.";
+    return "Не удалось обновить автоматически. Скачайте новую версию с сайта.";
   }
   return text;
 }
 
 export function discordRevokedToast() {
-  return "Доступ Discord отозван. Войди снова.";
+  return "Доступ Discord отозван. Войдите снова.";
 }
 
 export function isValidMinecraftNick(value) {
@@ -549,14 +547,6 @@ export const REQUIRED_EVENT_BINDINGS = [
   },
   { needle: '$("nav-play").addEventListener("click"', mustContain: 'setPage("play")' },
   { needle: '$("nav-settings").addEventListener("click"', mustContain: 'setPage("settings")' },
-  {
-    needle: '$("refresh-builds").addEventListener("click"',
-    mustContain: "loadNews(true, false)"
-  },
-  {
-    needle: '$("refresh-news").addEventListener("click"',
-    mustContain: "loadNews(true, true)"
-  },
   { needle: "playButton.addEventListener(\"click\", startGame)", mustContain: "startGame" },
   { needle: '$("save-settings").addEventListener("click"', mustContain: "saveSettings" },
   {

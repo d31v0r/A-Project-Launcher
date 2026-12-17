@@ -75,8 +75,8 @@ describe("auth gate", () => {
   });
 
   it("switches gate hint for pending login", () => {
-    expect(authGateHintText(false)).toContain("Войди через Discord");
-    expect(authGateHintText(true)).toContain("Подтверди вход");
+    expect(authGateHintText(false)).toContain("Войдите через Discord");
+    expect(authGateHintText(true)).toContain("Подтвердите вход");
   });
 });
 
@@ -89,9 +89,9 @@ describe("catalog refresh errors", () => {
 
   it("builds toast with error detail", () => {
     expect(catalogRefreshErrorToast("timeout")).toBe(
-      "Не удалось обновить список: timeout"
+      "Не удалось обновить список сборок. Попробуйте позже."
     );
-    expect(catalogRefreshErrorToast("")).toContain("неизвестная ошибка");
+    expect(catalogRefreshErrorToast("")).toContain("Попробуйте позже");
   });
 
   it("builds catalog invoke payload", () => {
@@ -295,11 +295,11 @@ describe("progress and updater", () => {
   });
 
   it("maps updater toasts and install key mismatch hint", () => {
-    expect(updaterNotConfiguredToast(false)).toContain("Автообновление");
+    expect(updaterNotConfiguredToast(false)).toContain("недоступно");
     expect(updaterNotConfiguredToast(true)).toBeNull();
-    expect(updaterNoUpdateToast(false)).toContain("нет");
-    expect(updaterAvailableToast("0.5.17")).toBe("Доступна версия 0.5.17");
-    expect(updaterInstallHint("signature failed")).toContain("Ключ обновления");
+    expect(updaterNoUpdateToast(false)).toContain("актуальная");
+    expect(updaterAvailableToast("0.5.17")).toBe("Доступна новая версия лаунчера.");
+    expect(updaterInstallHint("signature failed")).toContain("Скачайте");
     expect(updaterInstallHint("network down")).toBe("network down");
   });
 });
@@ -408,7 +408,7 @@ describe("news feed", () => {
     );
     const broken = newsFeedView({ items: [], source: "", error: "signature mismatch" });
     expect(broken.kind).toBe("error");
-    expect(broken.message).toContain("подписана другим ключом");
+    expect(broken.message).toContain("временно недоступны");
     const stale = newsFeedView({ items: [sample], source: "кэш", error: "timed out" });
     expect(stale.kind).toBe("stale");
     expect(stale.items).toHaveLength(1);
@@ -425,7 +425,7 @@ describe("news feed", () => {
     });
     expect(newsFeedView({ items: [], source: "", error: "404 Not Found" })).toEqual({
       kind: "error",
-      message: "Лента новостей ещё не опубликована. Обнови позже.",
+      message: "Новостей пока нет. Загляните позже.",
       items: [],
       toast: null
     });
@@ -438,9 +438,9 @@ describe("news feed", () => {
   });
 
   it("maps feed failures and accepts only https links", () => {
-    expect(friendlyNewsError("404 Not Found")).toContain("не опубликована");
-    expect(friendlyNewsError("APROJECT_DISTRIBUTION_PUBLIC_KEY")).toContain("Distribution");
-    expect(friendlyNewsError("что-то ещё")).toContain("обновить ленту");
+    expect(friendlyNewsError("404 Not Found")).toContain("Загляните позже");
+    expect(friendlyNewsError("APROJECT_DISTRIBUTION_PUBLIC_KEY")).toContain("временно недоступны");
+    expect(friendlyNewsError("что-то ещё")).toContain("Попробуйте позже");
     expect(httpsNewsUrl(" https://discord.com/channels/1 ")).toBe(
       "https://discord.com/channels/1"
     );
