@@ -65,7 +65,7 @@ const previewState = {
   fullscreen: false,
   close_to_tray: true,
   hide_on_game_launch: true,
-  launcher_version: "0.5.27",
+  launcher_version: "0.5.28",
   data_directory: "%LOCALAPPDATA%\\A-Project Launcher",
   discord_invite_url: "https://discord.gg/89zsuepPN",
   developer_url: "https://codexdev.ru"
@@ -234,7 +234,6 @@ const discordLoginLabel = $("discord-login-label");
 const discordLogoutButton = $("discord-logout");
 const discordAvatar = $("discord-avatar");
 const discordDisplayName = $("discord-display-name");
-const discordMinecraftNick = $("discord-minecraft-nick");
 let discordStatus = {
   configured: false,
   logged_in: false,
@@ -660,7 +659,7 @@ function renderResolutionState() {
 
 async function loadSettings() {
   const settings = await invoke("load_settings");
-  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.27"}`;
+  $("launcher-version").textContent = `v${settings.launcher_version || "0.5.28"}`;
   setMemoryGb(Math.round((settings.memory_mb || 6144) / 1024), "both");
   $("custom-resolution").checked = Boolean(settings.custom_resolution);
   $("resolution-width").value = settings.resolution_width || 1280;
@@ -798,7 +797,6 @@ function applyDiscordStatus(status) {
   const displayName = discordStatus.global_name || discordStatus.username || "Discord";
   const minecraftNick = discordStatus.minecraft_username || "";
   discordDisplayName.textContent = displayName;
-  discordMinecraftNick.textContent = minecraftNick ? `ник · ${minecraftNick}` : "ник недоступен";
   usernameInput.value = minecraftNick;
   if (/^[A-Za-z0-9_]{3,16}$/.test(minecraftNick)) {
     localStorage.setItem("a-project-username", minecraftNick);
