@@ -71,11 +71,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.27 in the shell and app fallbacks", () => {
+  it("shows version 0.5.28 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.27");
-    expect(appJsSource).toContain('launcher_version: "0.5.27"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.27"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.28");
+    expect(appJsSource).toContain('launcher_version: "0.5.28"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.28"');
   });
 
   it("keeps Discord login labels in the running script", () => {
