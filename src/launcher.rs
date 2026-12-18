@@ -1124,6 +1124,11 @@ pub fn run_launch_pipeline(
     sync_manifest_files(&manifest.files, &instance, &app)?;
     crate::servers_dat::apply_manifest_servers(&instance.game, &manifest.servers)
         .context("Не удалось записать список серверов сборки")?;
+    let resource_packs = crate::options_txt::resource_pack_file_names_from_paths(
+        manifest.files.iter().map(|file| file.path.as_str()),
+    );
+    crate::options_txt::apply_enabled_resource_packs(&instance.game, &resource_packs)
+        .context("Не удалось включить текстурпаки сборки")?;
 
     emit_progress(&app, "launch", "Подготавливаем запуск игры…", 96, "running");
     let mut launch = launcher
@@ -1816,6 +1821,9 @@ fn validate_managed_path(value: &str) -> Result<PathBuf> {
     }
     if root == "mods" && !value.to_ascii_lowercase().ends_with(".jar") {
         bail!("Файлы в mods/ должны иметь расширение .jar: {value}");
+    }
+    if root == "resourcepacks" && !value.to_ascii_lowercase().ends_with(".zip") {
+        bail!("Файлы в resourcepacks/ должны иметь расширение .zip: {value}");
     }
     Ok(path.to_path_buf())
 }
@@ -3709,6 +3717,8 @@ mod tests {
     fn managed_paths_are_limited_to_files_in_allowed_folders() {
         assert!(validate_managed_path("mods/example.jar").is_ok());
         assert!(validate_managed_path("config/example.toml").is_ok());
+        assert!(validate_managed_path("resourcepacks/pack.zip").is_ok());
+        assert!(validate_managed_path("resourcepacks/pack.txt").is_err());
         assert!(validate_managed_path("../../launcher.exe").is_err());
         assert!(validate_managed_path("versions/mod.jar").is_err());
         assert!(validate_managed_path("mods").is_err());
