@@ -5,7 +5,6 @@ export const FALLBACK_DEVELOPER_URL = "https://codexdev.ru";
 export const DISCORD_INVITE_URL = FALLBACK_DISCORD_INVITE_URL;
 export const DEVELOPER_URL = FALLBACK_DEVELOPER_URL;
 export const PRESENCE_JOIN_BUTTON_LABEL = "Присоединиться";
-export const PRESENCE_DEVELOPER_BUTTON_LABEL = "Разработчик";
 export const PRESENCE_LARGE_IMAGE = "icon";
 export const PRESENCE_IDLE_STATE = "Готов к запуску";
 export const SIDEBAR_DEVELOPER_LINK_ID = "developer-link";
@@ -22,8 +21,7 @@ export function presenceContract(branding = {}) {
   const developerUrl = branding.developerUrl || FALLBACK_DEVELOPER_URL;
   return {
     buttons: [
-      { label: PRESENCE_JOIN_BUTTON_LABEL, url: discordInviteUrl },
-      { label: PRESENCE_DEVELOPER_BUTTON_LABEL, url: developerUrl }
+      { label: PRESENCE_JOIN_BUTTON_LABEL, url: discordInviteUrl }
     ],
     developerUrl,
     idleState: PRESENCE_IDLE_STATE,

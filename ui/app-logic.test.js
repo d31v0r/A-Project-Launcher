@@ -315,8 +315,7 @@ describe("discord helpers", () => {
   it("exposes presence buttons, icon key and developer link", () => {
     expect(presenceContract()).toEqual({
       buttons: [
-        { label: "Присоединиться", url: "https://discord.gg/89zsuepPN" },
-        { label: "Разработчик", url: "https://codexdev.ru" }
+        { label: "Присоединиться", url: "https://discord.gg/89zsuepPN" }
       ],
       developerUrl: DEVELOPER_URL,
       idleState: PRESENCE_IDLE_STATE,
