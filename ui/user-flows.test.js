@@ -11,7 +11,6 @@ import {
   FORBIDDEN_UNDEFINED_CALLS,
   NAV_BUTTON_IDS,
   openExternalLinkInvoke,
-  PRESENCE_DEVELOPER_BUTTON_LABEL,
   PRESENCE_IDLE_STATE,
   PRESENCE_JOIN_BUTTON_LABEL,
   PRESENCE_LARGE_IMAGE,
@@ -71,11 +70,11 @@ describe("static UI contracts", () => {
     expect(discordLoginButtonLabel(true)).toBe("Ожидание браузера…");
   });
 
-  it("shows version 0.5.30 in the shell and app fallbacks", () => {
+  it("shows version 0.5.31 in the shell and app fallbacks", () => {
     const document = new JSDOM(indexHtml).window.document;
-    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.30");
-    expect(appJsSource).toContain('launcher_version: "0.5.30"');
-    expect(appJsSource).toContain('settings.launcher_version || "0.5.30"');
+    expect(document.getElementById("launcher-version").textContent.trim()).toBe("v0.5.31");
+    expect(appJsSource).toContain('launcher_version: "0.5.31"');
+    expect(appJsSource).toContain('settings.launcher_version || "0.5.31"');
   });
 
   it("keeps Discord login labels in the running script", () => {
@@ -491,10 +490,10 @@ describe("play / discord / catalog user decisions", () => {
 describe("rich presence and public links", () => {
   it("keeps UI and Rust presence buttons plus icon asset key", () => {
     const presenceRs = readFileSync(join(rootDir, "src", "discord_presence.rs"), "utf8");
-    expect(presenceRs).toContain('env!("APROJECT_DEVELOPER_URL")');
+    expect(presenceRs).not.toContain('env!("APROJECT_DEVELOPER_URL")');
     expect(presenceRs).toContain('env!("APROJECT_DISCORD_INVITE_URL")');
     expect(presenceRs).toContain(`"${PRESENCE_JOIN_BUTTON_LABEL}"`);
-    expect(presenceRs).toContain(`"${PRESENCE_DEVELOPER_BUTTON_LABEL}"`);
+    expect(presenceRs).not.toContain('"Разработчик"');
     expect(presenceRs).toContain(`"${PRESENCE_IDLE_STATE}"`);
     expect(presenceRs).toContain(`PRESENCE_LARGE_IMAGE: &str = "${PRESENCE_LARGE_IMAGE}"`);
     expect(presenceRs).toContain("append_buttons");

@@ -5,9 +5,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DISCORD_INVITE_URL: &str = env!("APROJECT_DISCORD_INVITE_URL");
-pub const DEVELOPER_URL: &str = env!("APROJECT_DEVELOPER_URL");
 pub const BUTTON_JOIN_LABEL: &str = "Присоединиться";
-pub const BUTTON_DEVELOPER_LABEL: &str = "Разработчик";
 pub const PRESENCE_LARGE_IMAGE: &str = "icon";
 pub const PRESENCE_LARGE_TEXT: &str = "A-Project Launcher";
 pub const IDLE_DETAILS: &str = "В лаунчере A-Project";
@@ -38,17 +36,11 @@ static COMMAND_TX: OnceLock<SyncSender<PresenceMode>> = OnceLock::new();
 static SESSION_START: OnceLock<u64> = OnceLock::new();
 static LAST_MODE: Mutex<PresenceMode> = Mutex::new(PresenceMode::Idle);
 
-pub fn presence_buttons() -> [PresenceButton; 2] {
-    [
-        PresenceButton {
-            label: BUTTON_JOIN_LABEL,
-            url: DISCORD_INVITE_URL,
-        },
-        PresenceButton {
-            label: BUTTON_DEVELOPER_LABEL,
-            url: DEVELOPER_URL,
-        },
-    ]
+pub fn presence_buttons() -> [PresenceButton; 1] {
+    [PresenceButton {
+        label: BUTTON_JOIN_LABEL,
+        url: DISCORD_INVITE_URL,
+    }]
 }
 
 pub fn presence_text(mode: &PresenceMode) -> PresenceText {
@@ -212,10 +204,9 @@ mod tests {
     #[test]
     fn presence_buttons_and_icon_key() {
         let buttons = presence_buttons();
+        assert_eq!(buttons.len(), 1);
         assert_eq!(buttons[0].label, "Присоединиться");
         assert_eq!(buttons[0].url, DISCORD_INVITE_URL);
-        assert_eq!(buttons[1].label, "Разработчик");
-        assert_eq!(buttons[1].url, DEVELOPER_URL);
         assert_eq!(PRESENCE_LARGE_IMAGE, "icon");
         assert!(validate_configured_presence().is_ok());
     }
